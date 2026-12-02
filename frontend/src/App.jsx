@@ -4,7 +4,7 @@ import { Loading } from './components/ui.jsx'
 import { useAuth } from './context.jsx'
 import Compare from './pages/Compare.jsx'
 import Dashboard from './pages/Dashboard.jsx'
-import Designer from './pages/Designer.jsx'
+import Generate from './pages/Generate.jsx'
 import Eligibility from './pages/Eligibility.jsx'
 import Login from './pages/Login.jsx'
 import Lookup from './pages/Lookup.jsx'
@@ -20,7 +20,7 @@ function RequireAuth() {
   return <AppShell />
 }
 
-/** Public pages (seat lookup, room designer); signed-in staff see them inside the app shell. */
+/** Public pages (seat lookup); signed-in staff see them inside the app shell. */
 function PublicRoute({ children }) {
   const { user } = useAuth()
   if (user === undefined) return <div className="boot"><Loading /></div>
@@ -47,12 +47,13 @@ export default function App() {
     <Routes>
       <Route path="/login" element={<Login />} />
       <Route path="/lookup" element={<PublicRoute><Lookup /></PublicRoute>} />
-      <Route path="/designer" element={<PublicRoute><Designer /></PublicRoute>} />
+      <Route path="/designer" element={<Navigate to="/" replace />} />
       <Route element={<RequireAuth />}>
         <Route path="/" element={<Dashboard />} />
         <Route path="/upload" element={<Upload />} />
         <Route path="/records" element={<Records />} />
         <Route path="/eligibility" element={<Eligibility />} />
+        <Route path="/generate/:date/:shift" element={<Generate />} />
         <Route path="/plan/:date/:shift" element={<Plan />} />
         <Route path="/compare/:date/:shift" element={<Compare />} />
       </Route>

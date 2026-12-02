@@ -439,6 +439,11 @@ def allocate_round_robin(candidates: Sequence[Candidate], rooms: Sequence[Room],
     active[t mod len(active)], where `active` is the ordered list of papers that
     still have candidates. The column is filled front-to-back; if the paper
     runs out mid-column the rest of that column stays vacant.
+
+    When only one paper is left, it may not take two neighbouring columns:
+    if the column to the left (same room, side-by-side neighbours) already
+    holds that paper, this column is left empty, so the remaining paper
+    occupies alternate columns.
     """
     queues = _paper_queues(candidates)
     order = sorted(queues, key=lambda code: (-len(queues[code]), code))
@@ -447,12 +452,17 @@ def allocate_round_robin(candidates: Sequence[Candidate], rooms: Sequence[Room],
     for room in order_rooms(rooms):
         if not any(queues.values()):
             break
+        prev_code = None                      # paper in the previous column of this room
         for col in range(room.cols):
             active = [code for code in order if queues[code]]
             if not active:
                 break
             code = active[t % len(active)]
             t += 1
+            if len(active) == 1 and code == prev_code and room.lateral_ok(col - 1):
+                prev_code = None              # leave this column empty
+                continue
+            prev_code = code
             q = queues[code]
             for row in range(room.rows):
                 if not q:

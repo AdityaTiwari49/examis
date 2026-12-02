@@ -17,13 +17,68 @@ const widths = (text) => {
   return parts.length > 1 && parts.every((n) => Number.isInteger(n) && n > 0 && n <= 10) ? parts : null
 }
 
+/**
+ * Door Plan CSV (college format), one block per room, laid out like the hall on screen:
+ * FRONT at the top, bench groups as COLUMN 1/2/3 with an empty aisle cell between them,
+ * the papers above each seat column, then every seat as "A1, roll number", then the counts.
+ */
 function toCsv(result, strategy) {
-  const rows = [['room', 'seat', 'row', 'column', 'student', 'paper']]
-  result.placements[strategy]
-    .slice()
-    .sort((a, b) => result.rooms.indexOf(a.room) - result.rooms.indexOf(b.room) || a.col - b.col || a.row - b.row)
-    .forEach((p) => rows.push([p.room, p.label, p.row + 1, p.col + 1, p.roll_no, p.subject_code]))
-  return rows.map((r) => r.join(',')).join('\n')
+  const esc = (v) => {
+    const t = String(v ?? '')
+    return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t
+  }
+  const { rows: nRows, cols: nCols, layout } = result.room
+  const benches = widths(layout) || Array.from({ length: nCols }, () => 1)
+  const letter = (c) => {
+    let s = ''
+    let n = c + 1
+    while (n) { const r = (n - 1) % 26; s = String.fromCharCode(65 + r) + s; n = Math.floor((n - 1) / 26) }
+    return s
+  }
+  const groups = []
+  let c0 = 0
+  benches.forEach((w) => { groups.push(Array.from({ length: w }, (_, i) => c0 + i)); c0 += w })
+
+  const lines = []
+  const used = result.rooms.filter((r) => result.placements[strategy].some((p) => p.room === r))
+  used.forEach((room) => {
+    const seats = new Map(result.placements[strategy].filter((p) => p.room === room).map((p) => [`${p.row},${p.col}`, p]))
+    const width = nCols * 2 + groups.length - 1
+    const row = (cells) => lines.push(cells.map(esc).join(','))
+    const perSeatCols = (fn) => {
+      const out = []
+      groups.forEach((g, gi) => {
+        if (gi) out.push('')
+        g.forEach((c) => out.push(...fn(c)))
+      })
+      return out
+    }
+    row([`DOOR PLAN (ROOM WISE) - ${room}`])
+    row([`${result.room.label}${result.room.layout && !result.room.aisle_adjacent ? ' (aisles not counted as neighbours)' : ''}`])
+    row(['FRONT - INVIGILATOR DESK', ...Array(width - 1).fill('')])
+    const colHead = []
+    groups.forEach((g, gi) => {
+      if (gi) colHead.push('')
+      colHead.push(`COLUMN ${gi + 1}`, ...Array(g.length * 2 - 1).fill(''))
+    })
+    row(colHead)
+    row(perSeatCols((c) => {
+      const codes = [...new Set([...seats.values()].filter((p) => p.col === c).map((p) => p.subject_code))].sort()
+      return [codes.join(' / '), '']
+    }))
+    for (let r = 0; r < nRows; r++) {
+      row(perSeatCols((c) => [`${letter(c)}${r + 1}`, seats.get(`${r},${c}`)?.roll_no || '']))
+    }
+    row([])
+    row(['Paper', 'Students'])
+    const counts = {}
+    seats.forEach((p) => { counts[p.subject_code] = (counts[p.subject_code] || 0) + 1 })
+    Object.keys(counts).sort().forEach((code) => row([code, counts[code]]))
+    row(['TOTAL', seats.size])
+    row([])
+    row([])
+  })
+  return lines.join('\n')
 }
 
 export default function Designer() {

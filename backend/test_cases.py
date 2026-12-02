@@ -857,6 +857,105 @@ class ExtraApiTests(ApiTestBase):
         seat = self.client.get("/api/plan/2026-12-14/Morning").get_json()["rooms"][0]["seats"][0]
         self.assertEqual(seat["year"], (seat["semester"] + 1) // 2)
 
+    def test_batch_generation_separate_rooms(self):
+        """Seat 2 of 12 morning papers first, then the rest: separate rooms, first batch untouched."""
+        self.login()
+        sess = ("2026-12-15", "Morning")
+        setup = self.client.get("/api/generate/2026-12-15/Morning/setup").get_json()
+        codes = [p["code"] for p in setup["papers"]]
+        self.assertEqual(len(codes), 12)
+        batch1 = codes[:2]
+        r = self.post("/api/generate", {"exam_date": sess[0], "shift": sess[1], "strategy": "cagi", "papers": batch1})
+        self.assertEqual(r.status_code, 200, r.get_json())
+        self.assertEqual(r.get_json()["papers"], sorted(batch1))
+        rows = self.q(select(Allocation.subject_code, Allocation.room_no, Allocation.roll_no)
+                      .where(Allocation.exam_date == sess[0], Allocation.shift == sess[1]))
+        self.assertEqual({x[0] for x in rows}, set(batch1))
+        rooms1 = {x[1] for x in rows}
+        first = sorted(rows)
+        st = next(x for x in self.client.get("/api/dashboard").get_json()["sessions"] if (x["exam_date"], x["shift"]) == sess)
+        self.assertEqual(st["status"], "partial")
+        # second batch: the rest of the papers -> rooms of batch 1 are not used, batch 1 keeps its seats
+        rest = codes[2:]
+        r2 = self.post("/api/generate", {"exam_date": sess[0], "shift": sess[1], "strategy": "cagi", "papers": rest})
+        self.assertEqual(r2.status_code, 200, r2.get_json())
+        rows2 = self.q(select(Allocation.subject_code, Allocation.room_no, Allocation.roll_no)
+                       .where(Allocation.exam_date == sess[0], Allocation.shift == sess[1]))
+        self.assertEqual(sorted(x for x in rows2 if x[0] in batch1), first)
+        self.assertFalse({x[1] for x in rows2 if x[0] in rest} & rooms1)
+        self.assertEqual(len(rows2), 935)
+        st = next(x for x in self.client.get("/api/dashboard").get_json()["sessions"] if (x["exam_date"], x["shift"]) == sess)
+        self.assertEqual(st["status"], "allocated")
+        # regenerating batch 1 replaces only batch 1
+        self.post("/api/generate", {"exam_date": sess[0], "shift": sess[1], "strategy": "round_robin", "papers": batch1})
+        rows3 = self.q(select(Allocation.subject_code, Allocation.room_no, Allocation.roll_no)
+                       .where(Allocation.exam_date == sess[0], Allocation.shift == sess[1]))
+        self.assertEqual(sorted(x for x in rows3 if x[0] in rest), sorted(x for x in rows2 if x[0] in rest))
+        self.assertEqual(len(rows3), 935)
+        run = self.client.get("/api/dashboard").get_json()["runs"][0]
+        self.assertEqual(run["papers"], sorted(batch1))
+
+    def test_batch_after_whole_session_plan_starts_afresh(self):
+        """Whole session seated first, then a 2-paper batch: only those 2 papers stay seated, from the first rooms."""
+        self.login()
+        sess = ("2026-12-17", "Evening")
+        self.generate(sess)
+        setup = self.client.get("/api/generate/2026-12-17/Evening/setup").get_json()
+        self.assertTrue(setup["whole_plan"])
+        codes = [p["code"] for p in setup["papers"]]
+        batch1 = codes[:2]
+        r = self.post("/api/generate", {"exam_date": sess[0], "shift": sess[1], "strategy": "round_robin", "papers": batch1})
+        self.assertEqual(r.status_code, 200, r.get_json())
+        rows = self.q(select(Allocation.subject_code, Allocation.room_no)
+                      .where(Allocation.exam_date == sess[0], Allocation.shift == sess[1]))
+        self.assertEqual({x[0] for x in rows}, set(batch1))
+        self.assertIn("A-101", {x[1] for x in rows})
+        self.assertFalse(self.client.get("/api/generate/2026-12-17/Evening/setup").get_json()["whole_plan"])
+        # the next batch keeps batch 1 and uses other rooms
+        rooms1 = {x[1] for x in rows}
+        r2 = self.post("/api/generate", {"exam_date": sess[0], "shift": sess[1], "strategy": "round_robin", "papers": codes[2:4]})
+        self.assertEqual(r2.status_code, 200, r2.get_json())
+        rows2 = self.q(select(Allocation.subject_code, Allocation.room_no)
+                       .where(Allocation.exam_date == sess[0], Allocation.shift == sess[1]))
+        self.assertEqual({x[0] for x in rows2}, set(codes[:4]))
+        self.assertFalse({x[1] for x in rows2 if x[0] in codes[2:4]} & rooms1)
+
+    def test_batch_room_selection_and_errors(self):
+        self.login()
+        sess = ("2026-12-16", "Morning")
+        codes = [p["code"] for p in self.client.get("/api/generate/2026-12-16/Morning/setup").get_json()["papers"]]
+        r = self.post("/api/generate", {"exam_date": sess[0], "shift": sess[1], "papers": codes[:1], "rooms": ["A-105"]})
+        self.assertEqual(r.status_code, 200, r.get_json())
+        self.assertEqual({x[0] for x in self.q(select(Allocation.room_no).where(
+            Allocation.exam_date == sess[0], Allocation.shift == sess[1]))}, {"A-105"})
+        # A-105 now holds another batch -> a different batch may not use it
+        bad = self.post("/api/generate", {"exam_date": sess[0], "shift": sess[1], "papers": codes[1:2], "rooms": ["A-105"]})
+        self.assertEqual(bad.status_code, 400)
+        self.assertIn("No free rooms", bad.get_json()["error"])
+        unknown = self.post("/api/generate", {"exam_date": sess[0], "shift": sess[1], "papers": ["NOPE101"]})
+        self.assertEqual(unknown.status_code, 400)
+        setup = self.client.get("/api/generate/2026-12-16/Morning/setup").get_json()
+        a105 = next(x for x in setup["rooms"] if x["room_no"] == "A-105")
+        self.assertEqual(a105["papers_here"], codes[:1])
+        p0 = next(x for x in setup["papers"] if x["code"] == codes[0])
+        self.assertEqual((p0["rooms"], p0["seated"] > 0), (["A-105"], True))
+
+    def test_generate_preview_does_not_save(self):
+        self.login()
+        before = self.one(select(func.count()).select_from(Allocation))
+        codes = [p["code"] for p in self.client.get("/api/generate/2026-12-17/Morning/setup").get_json()["papers"]]
+        d = self.post("/api/generate/preview", {"exam_date": "2026-12-17", "shift": "Morning", "papers": codes[:3]}).get_json()
+        self.assertEqual(set(d["metrics"]), {"sequential", "round_robin", "cagi"})
+        self.assertEqual(d["metrics"]["cagi"]["candidates_count"], d["candidates"])
+        self.assertEqual(self.one(select(func.count()).select_from(Allocation)), before)
+
+    def test_detained_downloads_renamed(self):
+        self.login()
+        pdf = self.client.get("/api/eligibility/debarred.pdf")
+        self.assertIn("detained_students", pdf.headers["Content-Disposition"])
+        csv = self.client.get("/api/eligibility/debarred.csv")
+        self.assertIn("detained_students", csv.headers["Content-Disposition"])
+
     def test_health(self):
         d = self.client.get("/api/health").get_json()
         self.assertEqual(d["status"], "ok")

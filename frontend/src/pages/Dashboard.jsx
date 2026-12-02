@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { api, enc } from '../api.js'
-import { Badge, Empty, ErrorPanel, GenerateForm, Loading, STRATEGY_LABEL } from '../components/ui.jsx'
+import { Badge, Empty, ErrorPanel, Loading, STRATEGY_LABEL } from '../components/ui.jsx'
 import RulesPanel from '../components/Rules.jsx'
 import { useApi, useFlash } from '../context.jsx'
 import { ms, pct, thousands, weekday } from '../format.js'
@@ -76,7 +76,8 @@ export default function Dashboard() {
                             </>
                           ) : <small>—</small>}
                         </td>
-                        <td><GenerateForm examDate={s.exam_date} shift={s.shift} compact label={s.allocated ? 'Regenerate' : 'Generate'} /></td>
+                        <td><Link className="btn sm primary" to={`/generate/${enc(s.exam_date)}/${enc(s.shift)}`}>
+                          {s.status === 'partial' ? 'Seat remaining papers' : s.allocated ? 'Regenerate' : 'Generate'}</Link></td>
                         <td>
                           <div className="actions">
                             <Link className="btn sm" to={`/plan/${enc(s.exam_date)}/${enc(s.shift)}`}>Plan</Link>

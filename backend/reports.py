@@ -16,6 +16,7 @@ from __future__ import annotations
 import colorsys
 import io
 import re
+from collections import defaultdict
 from datetime import date, datetime
 from typing import Dict, Iterable, List
 
@@ -80,210 +81,326 @@ def _stamp() -> str:
 
 
 # --------------------------------------------------------------------------- #
-# 1. Seating chart (canvas drawing for exact one-page-per-room layout)
+# Helpers shared by the Door Plan and the Master Plan (college format)
+# --------------------------------------------------------------------------- #
+_ROMAN = {1: "I", 2: "II", 3: "III", 4: "IV", 5: "V", 6: "VI", 7: "VII", 8: "VIII", 9: "IX", 10: "X"}
+
+
+def roman(semester) -> str:
+    try:
+        return _ROMAN.get(int(semester), str(semester))
+    except (TypeError, ValueError):
+        return str(semester)
+
+
+def _year_word(semester) -> str:
+    """'2ND YEAR', '3RD YEAR', …"""
+    return year_label(semester).replace(" yr", " YEAR").upper()
+
+
+def class_label(branch, semester, section="") -> str:
+    """e.g. 'III-CSE-AIML-A' (semester in Roman numerals, then branch and section)."""
+    base = f"{roman(semester)}-{branch}"
+    return f"{base}-{section}" if section else base
+
+
+def section_label(branch, section="") -> str:
+    return f"{branch}-{section}" if section else str(branch)
+
+
+def academic_session(iso: str) -> str:
+    """Academic session for an exam date: Jul–Dec -> 'YYYY-YY (ODD SEM)', Jan–Jun -> EVEN SEM."""
+    try:
+        d = datetime.strptime(iso, "%Y-%m-%d")
+    except (TypeError, ValueError):
+        return ""
+    if d.month >= 7:
+        return f"{d.year}-{str(d.year + 1)[2:]} (ODD SEM)"
+    return f"{d.year - 1}-{str(d.year)[2:]} (EVEN SEM)"
+
+
+def exam_title(semesters) -> str:
+    years = sorted({(int(s) + 1) // 2 for s in semesters if str(s).isdigit()})
+    words = [year_label(y * 2).replace(" yr", "").upper() for y in years]
+    if not words:
+        return "END SEMESTER EXAMINATION"
+    joined = " AND ".join([", ".join(words[:-1]), words[-1]]) if len(words) > 1 else words[0]
+    return f"END SEMESTER EXAMINATION ({joined} YEAR)"
+
+
+def roll_ranges(rolls) -> str:
+    """['…001','…002','…003','…005'] -> '…001-…003, …005' (consecutive numeric roll numbers joined)."""
+    rolls = sorted(set(str(r) for r in rolls))
+    out, start, prev = [], None, None
+    for r in rolls:
+        if prev is not None and r.isdigit() and prev.isdigit() and len(r) == len(prev) and int(r) == int(prev) + 1:
+            prev = r
+            continue
+        if start is not None:
+            out.append(start if start == prev else f"{start}-{prev}")
+        start = prev = r
+    if start is not None:
+        out.append(start if start == prev else f"{start}-{prev}")
+    return ", ".join(out)
+
+
+def _seat_groups(room: dict) -> List[List[int]]:
+    """Column indexes grouped by bench ('COLUMN 1', 'COLUMN 2', …). Single-seat rooms: one column per group."""
+    from allocator import parse_layout
+    try:
+        layout = parse_layout(room.get("layout") or "", room["cols"])
+    except ValueError:
+        layout = ()
+    widths = layout or tuple([1] * room["cols"])
+    groups, c = [], 0
+    for w in widths:
+        groups.append(list(range(c, c + w)))
+        c += w
+    return groups
+
+
+_BLACK = colors.black
+_RED = colors.HexColor("#C00000")
+
+
+# --------------------------------------------------------------------------- #
+# 1. Door Plan (room-wise seating chart) — one landscape page per room
 # --------------------------------------------------------------------------- #
 def seating_chart_pdf(payload: dict, room_nos: List[str] | None = None) -> bytes:
+    """
+    College 'DOOR PLAN (ROOM WISE)' format, laid out like the on-screen hall:
+    FRONT — INVIGILATOR DESK at the top, bench groups as COLUMN 1/2/3 with aisle gaps,
+    a B.TECH row and a class row above every seat column, then each seat as
+    'A1 | roll number' (seats tinted by paper as on screen), and a footer with the
+    number of students per class and per year.
+    """
+    from allocator import column_letters
     buf = io.BytesIO()
     W, H = landscape(A4)
-    c = pdfcanvas.Canvas(buf, pagesize=(W, H))
-    c.setTitle(f"Seating charts {payload['exam_date']} {payload['shift']}")
-    c.setAuthor("CEMAS")
+    doc = SimpleDocTemplate(buf, pagesize=(W, H), leftMargin=8 * mm, rightMargin=8 * mm,
+                            topMargin=7 * mm, bottomMargin=9 * mm,
+                            title=f"Door plan {payload['exam_date']} {payload['shift']}", author="CEMAS")
     rooms = [r for r in payload["rooms"] if not room_nos or r["room_no"] in room_nos]
-    colors_map = payload["colors"]
-    for page_no, room in enumerate(rooms, 1):
-        _draw_room_page(c, W, H, payload, room, colors_map, page_no, len(rooms))
-        c.showPage()
+    story = []
+    for idx, room in enumerate(rooms):
+        if idx:
+            story.append(PageBreak())
+        story += _door_plan_room(payload, room, W - 16 * mm, H - 16 * mm, column_letters)
     if not rooms:
-        c.setFont("Helvetica", 12)
-        c.drawString(40, H - 60, "No allocations found for this session.")
-        c.showPage()
-    c.save()
+        story.append(Paragraph("No allocations found for this session.", _styles()["body"]))
+
+    def footer(c, d):
+        c.saveState()
+        c.setFont("Helvetica", 7)
+        c.setFillColor(colors.HexColor("#5B6475"))
+        c.drawString(8 * mm, 4.5 * mm, f"Generated by CEMAS · {_stamp()}")
+        c.drawRightString(W - 8 * mm, 4.5 * mm, "Find your roll number below — your seat is the label to its left "
+                                                  "(letter = column from the left, number = row from the front).")
+        c.restoreState()
+    doc.build(story, onFirstPage=footer, onLaterPages=footer)
     return buf.getvalue()
 
 
-def _fit(c, text: str, font: str, size: float, max_w: float) -> str:
-    if c.stringWidth(text, font, size) <= max_w:
-        return text
-    while text and c.stringWidth(text + "…", font, size) > max_w:
-        text = text[:-1]
-    return text + "…"
-
-
-def _draw_room_page(c, W, H, payload, room, colors_map, page_no, total_pages):
-    M = 28
-    ink = colors.HexColor("#14213D")
-    muted = colors.HexColor("#5B6475")
-
-    # ---- Header ---------------------------------------------------------- #
-    c.setFillColor(ink)
-    c.setFont("Helvetica-Bold", 13)
-    c.drawString(M, H - M - 4, INSTITUTE)
-    c.setFont("Helvetica", 8.5)
-    c.setFillColor(muted)
-    c.drawString(M, H - M - 17, UNIVERSITY + "  ·  End Semester Theory Examination")
-    c.setFont("Helvetica-Bold", 20)
-    c.setFillColor(ink)
-    c.drawRightString(W - M, H - M - 8, f"Room {room['room_no']}")
-    c.setFont("Helvetica", 9)
-    c.setFillColor(muted)
-    c.drawRightString(W - M, H - M - 21, "SEATING CHART")
-
-    info_y = H - M - 40
-    c.setStrokeColor(colors.HexColor("#D8DDE6"))
-    c.setLineWidth(0.8)
-    c.line(M, info_y + 10, W - M, info_y + 10)
-    occupied = len(room["seats"])
-    fields = [("Date", pretty_date(payload["exam_date"])), ("Shift", payload["shift"]),
-              ("Block", room["block"] or "—"), ("Layout", f"{room['rows']} rows × {room['cols']} columns"
-                         + (f", benches {room['layout']}" if room.get("layout") else "")),
-              ("Occupied", f"{occupied} / {room['rows'] * room['cols']} seats")]
-    x = M
-    for label, val in fields:
-        c.setFont("Helvetica", 7.5)
-        c.setFillColor(muted)
-        c.drawString(x, info_y, label.upper())
-        c.setFont("Helvetica-Bold", 9.5)
-        c.setFillColor(ink)
-        c.drawString(x, info_y - 12, val)
-        x += max(c.stringWidth(val, "Helvetica-Bold", 9.5), 50) + 26
-
-    # ---- Layout regions -------------------------------------------------- #
-    legend_w = 188
-    gx0, gx1 = M, W - M - legend_w - 16
-    top = info_y - 26
-    bottom = M + 30
-    gutter = 16                      # row numbers on the left
-    desk_h = 18
-    colhead_h = 12
-
-    c.setFillColor(colors.HexColor("#14213D"))
-    c.roundRect(gx0 + gutter, top - desk_h, gx1 - gx0 - gutter, desk_h, 4, stroke=0, fill=1)
-    c.setFillColor(colors.white)
-    c.setFont("Helvetica-Bold", 8.5)
-    c.drawCentredString((gx0 + gutter + gx1) / 2, top - desk_h + 5.5, "FRONT  —  INVIGILATOR DESK")
-
+def _door_plan_room(payload, room, avail_w, avail_h, column_letters):
     rows, cols = room["rows"], room["cols"]
-    from allocator import column_letters, parse_layout
-    try:
-        layout = parse_layout(room.get("layout") or "", cols)
-    except ValueError:
-        layout = ()
-    bench_of = []                                   # bench index for every column
-    for b, w in enumerate(layout or (cols,)):
-        bench_of += [b] * w
-    n_aisles = len(layout) - 1 if layout else 0
-    grid_top = top - desk_h - 6 - colhead_h
-    avail_w = gx1 - gx0 - gutter
-    avail_h = grid_top - bottom
-    gap = 3 if not layout else 1.2                  # benches: seats sit shoulder to shoulder
-    aisle = 14 if layout else 0                     # extra space for each aisle
-    cw = (avail_w - gap * (cols - 1) - aisle * n_aisles) / cols
-    ch = min((avail_h - 3 * (rows - 1)) / rows, cw * 0.62)
-    grid_w = cw * cols + gap * (cols - 1) + aisle * n_aisles
-    ox = gx0 + gutter + (avail_w - grid_w) / 2
-    scale = max(0.72, min(1.15, ch / 34))
-    col_x = [ox + j * (cw + gap) + bench_of[j] * aisle for j in range(cols)]
+    seats = room["seats"]
+    groups = _seat_groups(room)
+    cmap = payload["colors"]
+    semesters = {a.get("semester") for a in room["ordered"]}
 
-    c.setFont("Helvetica-Bold", 7.5)
-    c.setFillColor(muted)
-    for j in range(cols):
-        c.drawCentredString(col_x[j] + cw / 2, grid_top + 3, column_letters(j))
-    for i in range(rows):
-        y = grid_top - (i + 1) * ch - i * 3
-        c.drawRightString(ox - 4, y + ch / 2 - 2.5, str(i + 1))
-        if layout:                                  # draw each bench as a desk outline
-            c.setStrokeColor(colors.HexColor("#8A93A3"))
-            c.setLineWidth(0.9)
-            c.setDash()
-            start = 0
-            for w in layout:
-                x0 = col_x[start] - 1.5
-                x1 = col_x[start + w - 1] + cw + 1.5
-                c.roundRect(x0, y - 1.5, x1 - x0, ch + 3, 4, stroke=1, fill=0)
-                start += w
-        for j in range(cols):
-            x = col_x[j]
-            seat = room["seats"].get((i, j))
-            label = f"{column_letters(j)}{i + 1}"
+    # ---- table geometry: per seat two cells (label, roll); an aisle cell between groups
+    label_w, aisle_w = 7.5 * mm, 3.2 * mm
+    n_aisles = len(groups) - 1
+    roll_w = (avail_w - cols * label_w - n_aisles * aisle_w) / cols
+    col_widths, seat_cols, aisle_cols = [], {}, []
+    for g, cols_in in enumerate(groups):
+        if g:
+            aisle_cols.append(len(col_widths))
+            col_widths.append(aisle_w)
+        for c in cols_in:
+            seat_cols[c] = len(col_widths)          # table column of the seat label
+            col_widths += [label_w, roll_w]
+    ncol = len(col_widths)
+    last = ncol - 1
+
+    st = getSampleStyleSheet()
+    small = ParagraphStyle("hc", parent=st["Normal"], fontName="Helvetica-Bold", fontSize=7.4, leading=8.6,
+                           alignment=TA_CENTER)
+    code_st = ParagraphStyle("cc", parent=small, fontName="Helvetica", fontSize=6.6, leading=7.6,
+                             textColor=colors.HexColor("#333333"))
+
+    def blank():
+        return [""] * ncol
+
+    data, styles, heights = [], [], []
+
+    def title_row(text, size, color=_BLACK, bold=True, height=None):
+        r = blank()
+        r[0] = text
+        data.append(r)
+        i = len(data) - 1
+        styles.extend([("SPAN", (0, i), (last, i)), ("ALIGN", (0, i), (last, i), "CENTER"),
+                       ("FONT", (0, i), (last, i), "Helvetica-Bold" if bold else "Helvetica", size),
+                       ("TEXTCOLOR", (0, i), (last, i), color)])
+        heights.append(height or size + 5)
+
+    block = f" ({'Block ' + room['block'] if room.get('block') else ''})" if room.get("block") else ""
+    title_row(INSTITUTE.upper().replace("G.L.", "G L"), 11.5)
+    title_row("EXAMINATION CELL", 10)
+    title_row(exam_title(semesters), 9.5)
+    date_txt = datetime.strptime(payload['exam_date'], '%Y-%m-%d').strftime('%d/%m/%Y')
+    title_row(Paragraph(f"<b>DOOR PLAN</b> <font size=10>(ROOM WISE)</font>, "
+                        f"<font color='#C00000'><b>Dated-{date_txt} ({payload['shift']} shift)</b></font>",
+                        ParagraphStyle("dp", parent=st["Normal"], fontSize=12.5, leading=14, alignment=TA_CENTER)),
+              12.5, height=17)
+    title_row(f"Room No. {room['room_no']}{block}", 10)
+
+    # FRONT bar (as on screen)
+    r = blank()
+    r[0] = "FRONT  —  INVIGILATOR DESK"
+    data.append(r)
+    i = len(data) - 1
+    styles += [("SPAN", (0, i), (last, i)), ("BACKGROUND", (0, i), (last, i), _HEAD_BG),
+               ("TEXTCOLOR", (0, i), (last, i), colors.white), ("ALIGN", (0, i), (last, i), "CENTER"),
+               ("FONT", (0, i), (last, i), "Helvetica-Bold", 8.5)]
+    heights.append(13)
+
+    # COLUMN n headers spanning each bench group
+    r = blank()
+    hdr_col = len(data)
+    for g, cols_in in enumerate(groups):
+        a, b = seat_cols[cols_in[0]], seat_cols[cols_in[-1]] + 1
+        r[a] = f"COLUMN {g + 1}"
+        styles.append(("SPAN", (a, hdr_col), (b, hdr_col)))
+    data.append(r)
+    styles += [("FONT", (0, hdr_col), (last, hdr_col), "Helvetica-Bold", 9.5), ("ALIGN", (0, hdr_col), (last, hdr_col), "CENTER")]
+    heights.append(14)
+
+    # per seat column: B.TECH / class / paper
+    by_col = defaultdict(list)
+    for (rr, cc), a in seats.items():
+        by_col[cc].append(a)
+    btech, klass, paper = blank(), blank(), blank()
+    i_bt, i_cl, i_pp = len(data), len(data) + 1, len(data) + 2
+    for c in range(cols):
+        a0 = seat_cols[c]
+        people = by_col.get(c, [])
+        classes = sorted({class_label(p["branch"], p["semester"], p.get("section") or "") for p in people},
+                         key=lambda x: x)
+        codes = sorted({p["subject_code"] for p in people})
+        btech[a0] = "B.TECH" if people else ""
+        if len(classes) <= 2:
+            klass[a0] = Paragraph(" / ".join(classes), small) if classes else ""
+            paper[a0] = Paragraph(", ".join(codes), code_st) if codes else ""
+        else:                               # CAGI interleaves classes: read each seat's class from its colour
+            klass[a0] = Paragraph("Mixed classes", small)
+            paper[a0] = Paragraph("see colour key below", code_st)
+        for i in (i_bt, i_cl, i_pp):
+            styles.append(("SPAN", (a0, i), (a0 + 1, i)))
+    data += [btech, klass, paper]
+    styles += [("FONT", (0, i_bt), (last, i_bt), "Helvetica-Bold", 9), ("ALIGN", (0, i_bt), (last, i_pp), "CENTER")]
+    def header_text(c):
+        cl = sorted({class_label(p["branch"], p["semester"], p.get("section") or "") for p in by_col.get(c, [])})
+        return " / ".join(cl) if len(cl) <= 2 else "Mixed classes"
+    longest = max((len(header_text(c)) for c in range(cols)), default=0)
+    lines = max(1, -(-int(longest * 4.3) // int(roll_w + label_w)))   # rough wrap estimate
+    heights += [12, 9 * min(lines, 3) + 4, 10]
+
+    # seat rows
+    # footer content first, so the seat rows can use exactly the space that is left
+    class_counts = defaultdict(int)
+    class_code = {}
+    year_counts = defaultdict(int)
+    for a in room["ordered"]:
+        key = (int(a["semester"]), a["branch"], a.get("section") or "")
+        class_counts[key] += 1
+        class_code[key] = a["subject_code"]
+        year_counts[(int(a["semester"]) + 1) // 2] += 1
+    per_col = 4                                  # class entries per footer column
+    foot_rows = max(min(len(class_counts), per_col), len(year_counts) + 1)
+    foot_h = foot_rows * 11.5 + 8
+
+    first_seat_row = len(data)
+    fixed = sum(heights) + foot_h + 6
+    row_h = max(10.5, min(24, (avail_h - fixed) / rows))
+    roll_font = max(6.2, min(8.2, roll_w / 8.3, row_h * 0.62))
+    for rr in range(rows):
+        r = blank()
+        i = len(data)
+        for c in range(cols):
+            a0 = seat_cols[c]
+            r[a0] = f"{column_letters(c)}{rr + 1}"
+            seat = seats.get((rr, c))
             if seat:
-                col = colors_map.get(seat["subject_code"], {"bg": "#EEEEEE", "ink": "#333333"})
-                c.setFillColor(colors.HexColor(col["bg"]))
-                c.setStrokeColor(colors.HexColor(col["ink"]))
-                c.setLineWidth(0.8)
-                c.setDash()
-                c.roundRect(x, y, cw, ch, 3, stroke=1, fill=1)
-                c.setFillColor(colors.HexColor(col["ink"]))
-                c.setFont("Helvetica-Bold", 6.3 * scale)
-                c.drawString(x + 3, y + ch - 7.5 * scale, label)
-                c.drawRightString(x + cw - 3, y + ch - 7.5 * scale,
-                                  _fit(c, seat["subject_code"], "Helvetica-Bold", 6.3 * scale, cw * 0.55))
-                c.setFillColor(ink)
-                c.setFont("Helvetica-Bold", 7.6 * scale)
-                yl = year_label(seat.get("semester"))
-                roll_y = y + ch / 2 - (1.5 if yl else 4) * scale
-                c.drawCentredString(x + cw / 2, roll_y, _fit(c, seat["roll_no"], "Helvetica-Bold", 7.6 * scale, cw - 4))
-                if yl:
-                    c.setFont("Helvetica", 5.8 * scale)
-                    c.setFillColor(muted)
-                    c.drawCentredString(x + cw / 2, y + 3 * scale,
-                                        _fit(c, f"{seat.get('branch', '')} · {yl}", "Helvetica", 5.8 * scale, cw - 4))
+                r[a0 + 1] = seat["roll_no"]
+                tint = cmap.get(seat["subject_code"], {}).get("bg")
+                if tint:
+                    styles.append(("BACKGROUND", (a0 + 1, i), (a0 + 1, i), colors.HexColor(tint)))
             else:
-                c.setFillColor(colors.white)
-                c.setStrokeColor(colors.HexColor("#A9B1BE"))
-                c.setLineWidth(0.7)
-                c.setDash(2.5, 2)
-                c.roundRect(x, y, cw, ch, 3, stroke=1, fill=1)
-                c.setDash()
-                c.setFillColor(colors.HexColor("#8A93A3"))
-                c.setFont("Helvetica", 6.3 * scale)
-                c.drawString(x + 3, y + ch - 7.5 * scale, label)
-                c.setFont("Helvetica-Oblique", 6.8 * scale)
-                c.drawCentredString(x + cw / 2, y + ch / 2 - 3, "vacant")
+                styles.append(("TEXTCOLOR", (a0, i), (a0, i), colors.HexColor("#9AA3B2")))
+        data.append(r)
+        heights.append(row_h)
+    last_seat_row = len(data) - 1
+    for c in range(cols):
+        a0 = seat_cols[c]
+        styles += [("FONT", (a0, first_seat_row), (a0, last_seat_row), "Times-Bold", min(10, row_h * 0.72)),
+                   ("ALIGN", (a0, first_seat_row), (a0, last_seat_row), "CENTER"),
+                   ("FONT", (a0 + 1, first_seat_row), (a0 + 1, last_seat_row), "Helvetica", roll_font),
+                   ("ALIGN", (a0 + 1, first_seat_row), (a0 + 1, last_seat_row), "CENTER")]
 
-    # ---- Legend ---------------------------------------------------------- #
-    lx = W - M - legend_w
-    ly = top
-    c.setFillColor(colors.HexColor("#F4F6FA"))
-    c.setStrokeColor(colors.HexColor("#D8DDE6"))
-    c.setLineWidth(0.8)
-    papers = room["papers"]
-    box_h = min(ly - bottom, 34 + 27 * len(papers) + 40)
-    c.roundRect(lx, ly - box_h, legend_w, box_h, 6, stroke=1, fill=1)
-    c.setFillColor(ink)
-    c.setFont("Helvetica-Bold", 10)
-    c.drawString(lx + 10, ly - 17, "Papers in this room")
-    yy = ly - 38
-    for p in papers:
-        col = colors_map.get(p["code"], {"bg": "#EEE", "ink": "#333"})
-        c.setFillColor(colors.HexColor(col["bg"]))
-        c.setStrokeColor(colors.HexColor(col["ink"]))
-        c.roundRect(lx + 10, yy - 2, 14, 14, 2.5, stroke=1, fill=1)
-        c.setFillColor(ink)
-        c.setFont("Helvetica-Bold", 8.5)
-        c.drawString(lx + 30, yy + 6, p["code"])
-        c.drawRightString(lx + legend_w - 10, yy + 6, str(p["count"]))
-        c.setFont("Helvetica", 6.8)
-        c.setFillColor(muted)
-        sub = f"{p['name']} · {p['branch']} · {year_label(p['semester'])} (sem {p['semester']})"
-        c.drawString(lx + 30, yy - 3, _fit(c, sub, "Helvetica", 6.8, legend_w - 44))
-        yy -= 27
-        if yy < bottom + 40:
-            break
-    c.setStrokeColor(colors.HexColor("#D8DDE6"))
-    c.line(lx + 10, yy + 12, lx + legend_w - 10, yy + 12)
-    c.setFillColor(ink)
-    c.setFont("Helvetica-Bold", 8.5)
-    c.drawString(lx + 10, yy, "Total candidates")
-    c.drawRightString(lx + legend_w - 10, yy, str(occupied))
+    t = Table(data, colWidths=col_widths, rowHeights=heights)
+    base = [
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 1.5), ("RIGHTPADDING", (0, 0), (-1, -1), 1.5),
+        ("TOPPADDING", (0, 0), (-1, -1), 0.5), ("BOTTOMPADDING", (0, 0), (-1, -1), 0.5),
+        ("BOX", (0, 0), (last, last_seat_row), 0.9, _BLACK),
+        ("LINEBELOW", (0, 0), (last, first_seat_row - 2), 0.6, _BLACK),
+        ("GRID", (0, hdr_col), (last, last_seat_row), 0.6, _BLACK),
+    ]
+    for a in aisle_cols:                           # aisles: no grid, light fill, like the gaps on screen
+        base += [("BACKGROUND", (a, hdr_col + 1), (a, last_seat_row), colors.HexColor("#EEF1F6")),
+                 ("LINEABOVE", (a, hdr_col + 1), (a, last_seat_row), 0, colors.white)]
+    t.setStyle(TableStyle(base + styles))
+    return [t, Spacer(1, 6), _door_plan_footer(room, class_counts, class_code, year_counts, cmap, avail_w, per_col)]
 
-    # ---- Footer ---------------------------------------------------------- #
-    c.setStrokeColor(colors.HexColor("#14213D"))
-    c.setLineWidth(0.6)
-    c.line(W - M - 160, M + 6, W - M, M + 6)
-    c.setFont("Helvetica", 7.5)
-    c.setFillColor(muted)
-    c.drawCentredString(W - M - 80, M - 4, "Examination Superintendent")
-    c.drawString(M, M - 4, f"Generated by CEMAS · {_stamp()} · Page {page_no} of {total_pages}")
+
+def _door_plan_footer(room, class_counts, class_code, year_counts, cmap, avail_w, per_col):
+    """Students per class (with the paper colour used on the seats) and per year, as in the college format."""
+    entries = sorted(class_counts.items())
+    n_cols = max(1, -(-len(entries) // per_col))
+    cls_rows = min(len(entries), per_col)
+    grid = [[] for _ in range(cls_rows)]
+    sw_w, name_w, cnt_w = 5 * mm, 30 * mm, 10 * mm
+    for k, ((sem, branch, sec), n) in enumerate(entries):
+        r = k % per_col
+        grid[r] += ["", f"{roman(sem)} {branch}{(' ' + sec) if sec else ''}", str(n)]
+    for r in grid:
+        r += ["", "", ""] * (n_cols - len(r) // 3)
+    cls_style = [("FONT", (0, 0), (-1, -1), "Helvetica-Bold", 7.6), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                 ("TOPPADDING", (0, 0), (-1, -1), 0.8), ("BOTTOMPADDING", (0, 0), (-1, -1), 0.8)]
+    for k, ((sem, branch, sec), n) in enumerate(entries):
+        r, cblock = k % per_col, k // per_col
+        x = cblock * 3
+        tint = cmap.get(class_code[(sem, branch, sec)], {}).get("bg", "#FFFFFF")
+        cls_style += [("BACKGROUND", (x, r), (x, r), colors.HexColor(tint)),
+                      ("BOX", (x, r), (x + 2, r), 0.6, _BLACK), ("LINEAFTER", (x, r), (x + 1, r), 0.6, _BLACK),
+                      ("ALIGN", (x + 1, r), (x + 2, r), "CENTER")]
+    cls_tbl = Table(grid, colWidths=[sw_w, name_w, cnt_w] * n_cols, rowHeights=11.5) if grid else Spacer(1, 1)
+    if grid:
+        cls_tbl.setStyle(TableStyle(cls_style))
+
+    yr = [[f"{year_label(y * 2).replace(' yr', '').upper()} YEAR", str(n)] for y, n in sorted(year_counts.items())]
+    yr.append(["TOTAL", str(len(room["ordered"]))])
+    yr_tbl = Table(yr, colWidths=[30 * mm, 14 * mm], rowHeights=11.5)
+    yr_tbl.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.6, _BLACK), ("ALIGN", (0, 0), (-1, -1), "CENTER"),
+                                ("FONT", (0, 0), (-1, -2), "Helvetica", 8.5), ("FONT", (0, -1), (-1, -1), "Helvetica-Bold", 9),
+                                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                                ("TOPPADDING", (0, 0), (-1, -1), 0.8), ("BOTTOMPADDING", (0, 0), (-1, -1), 0.8)]))
+    left_w = avail_w - 46 * mm
+    outer = Table([[cls_tbl, yr_tbl]], colWidths=[left_w, 46 * mm])
+    outer.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("ALIGN", (1, 0), (1, 0), "RIGHT"),
+                               ("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0)]))
+    return outer
 
 
 # --------------------------------------------------------------------------- #
@@ -410,51 +527,89 @@ def attendance_pdf(payload: dict, room_nos: List[str] | None = None) -> bytes:
 
 
 # --------------------------------------------------------------------------- #
-# 3. Notice-board list
+# 3. Master Plan (notice board) — college format
 # --------------------------------------------------------------------------- #
 def notice_board_pdf(payload: dict) -> bytes:
+    """
+    College 'MASTER PLAN': one table for the session — Room No., Section, Semester, roll-number
+    ranges and number of students per class, with each room's total. Students find their roll
+    number here to learn their room; the Door Plan on the room's door gives the exact seat.
+    """
     buf = io.BytesIO()
-    st = _styles()
-    doc = _doc(buf, f"Notice board {payload['exam_date']} {payload['shift']}")
-    story = [
-        Paragraph("Examination Seating — Notice Board", st["title"]),
-        Paragraph(f"{pretty_date(payload['exam_date'])} · {payload['shift']} shift · "
-                  f"{payload['total_allocated']} candidates in {len(payload['rooms'])} rooms", st["sub"]),
-        Spacer(1, 10),
-        Paragraph("Find your roll number in the range for your paper. Your exact seat is shown on the chart "
-                  "outside the room and on the online seat lookup.", st["small"]),
-        Spacer(1, 8),
-    ]
-    data = [["Room", "Block", "Paper", "Subject", "Class / Year", "Roll No. From", "Roll No. To", "Count"]]
-    spans, styles = [], []
-    r = 1
+    doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=10 * mm, rightMargin=10 * mm, topMargin=10 * mm,
+                            bottomMargin=12 * mm, title=f"Master plan {payload['exam_date']} {payload['shift']}",
+                            author="CEMAS")
+    st = getSampleStyleSheet()
+    cell = ParagraphStyle("mc", parent=st["Normal"], fontName="Helvetica", fontSize=7.8, leading=9.6,
+                          alignment=TA_CENTER)
+    widths = [18 * mm, 30 * mm, 16 * mm, 96 * mm, 15 * mm, 15 * mm]
+    last = len(widths) - 1
+    semesters = {a.get("semester") for r in payload["rooms"] for a in r["ordered"]}
+    blocks = sorted({r["block"] for r in payload["rooms"] if r.get("block")})
+    date_txt = datetime.strptime(payload["exam_date"], "%Y-%m-%d").strftime("%d/%m/%Y")
+
+    data, style = [], []
+
+    def banner(text, size, bold=True):
+        data.append([text] + [""] * last)
+        i = len(data) - 1
+        style.extend([("SPAN", (0, i), (last, i)), ("ALIGN", (0, i), (last, i), "CENTER"),
+                      ("FONT", (0, i), (last, i), "Helvetica-Bold" if bold else "Helvetica", size)])
+
+    banner(INSTITUTE.upper().replace(", GREATER NOIDA", ""), 10)
+    banner("Examination Cell", 9)
+    banner(exam_title(semesters).replace("END SEMESTER EXAMINATION", "End Semester Examination"), 9)
+    banner(f"Academic Session : {academic_session(payload['exam_date'])}", 9)
+    data.append([f"MASTER PLAN ({date_txt})", "", "", f"{pretty_date(payload['exam_date'])} · {payload['shift']} shift",
+                 ("BLOCK " + ", ".join(blocks)) if blocks else "", ""])
+    i = len(data) - 1
+    style += [("SPAN", (0, i), (2, i)), ("SPAN", (4, i), (5, i)), ("FONT", (0, i), (last, i), "Helvetica-Bold", 8.5),
+              ("ALIGN", (3, i), (3, i), "CENTER"), ("ALIGN", (4, i), (5, i), "RIGHT")]
+    data.append(["Room No.", "Section", "Semester", "Roll No.", "No. of Students", ""])
+    head = len(data) - 1
+    style += [("SPAN", (4, head), (5, head)), ("FONT", (0, head), (last, head), "Helvetica-Bold", 8.5),
+              ("ALIGN", (0, head), (last, head), "CENTER")]
+
     for room in payload["rooms"]:
-        start = r
-        for p in room["papers"]:
-            data.append([room["room_no"], room["block"], p["code"], Paragraph(p["name"], st["cell"]),
-                         Paragraph(f"{p['branch']}<br/>{year_label(p['semester'])}", st["cell"]), p["roll_from"], p["roll_to"], str(p["count"])])
-            r += 1
-        if r - start > 1:
-            spans += [("SPAN", (0, start), (0, r - 1)), ("SPAN", (1, start), (1, r - 1))]
-        if (payload["rooms"].index(room)) % 2 == 1:
-            styles.append(("BACKGROUND", (0, start), (-1, r - 1), colors.HexColor("#F5F7FA")))
-    t = Table(data, colWidths=[17 * mm, 12 * mm, 18 * mm, 50 * mm, 23 * mm, 27 * mm, 27 * mm, 12 * mm],
-              repeatRows=1)
+        groups = defaultdict(list)
+        for a in room["ordered"]:
+            groups[(int(a["semester"]), a["branch"], a.get("section") or "")].append(a["roll_no"])
+        start = len(data)
+        for (sem, branch, sec), rolls in sorted(groups.items()):
+            data.append([room["room_no"], section_label(branch, sec), roman(sem), Paragraph(roll_ranges(rolls), cell),
+                         str(len(rolls)), str(len(room["ordered"]))])
+        end = len(data) - 1
+        style += [("SPAN", (0, start), (0, end)), ("SPAN", (5, start), (5, end)),
+                  ("FONT", (0, start), (0, end), "Helvetica-Bold", 9), ("FONT", (5, start), (5, end), "Helvetica-Bold", 9),
+                  ("LINEBELOW", (0, end), (last, end), 1.0, _BLACK)]
+
+    data.append(["TOTAL", "", "", "", "", str(payload["total_allocated"])])
+    i = len(data) - 1
+    style += [("SPAN", (0, i), (4, i)), ("FONT", (0, i), (last, i), "Helvetica-Bold", 9), ("ALIGN", (0, i), (4, i), "RIGHT")]
+
+    t = Table(data, colWidths=widths, repeatRows=head + 1)
     t.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (-1, 0), _HEAD_BG),
-        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
-        ("FONT", (0, 0), (-1, 0), "Helvetica-Bold", 8),
-        ("FONT", (0, 1), (-1, -1), "Helvetica", 8),
-        ("FONT", (0, 1), (0, -1), "Helvetica-Bold", 9),
-        ("FONT", (5, 1), (6, -1), "Helvetica-Bold", 8),
-        ("GRID", (0, 0), (-1, -1), 0.5, _GRID),
+        ("GRID", (0, head), (last, -1), 0.6, _BLACK),
+        ("BOX", (0, 0), (last, -1), 0.9, _BLACK),
+        ("LINEBELOW", (0, 0), (last, head - 1), 0.6, _BLACK),
+        ("FONT", (0, head + 1), (last, -2), "Helvetica", 8),
+        ("ALIGN", (0, head + 1), (2, -2), "CENTER"), ("ALIGN", (4, head + 1), (5, -2), "CENTER"),
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-        ("ALIGN", (0, 1), (1, -1), "CENTER"),
-        ("ALIGN", (-1, 0), (-1, -1), "RIGHT"),
-    ] + spans + styles))
-    story.append(t)
-    deco = _page_decor("NOTICE BOARD")
-    doc.build(story, onFirstPage=deco, onLaterPages=deco)
+        ("TOPPADDING", (0, 0), (-1, -1), 2.5), ("BOTTOMPADDING", (0, 0), (-1, -1), 2.5),
+    ] + style))
+
+    note = Paragraph("Find the row that contains your roll number to know your room. Your exact seat is on the "
+                     "Door Plan pasted on that room's door (and in the online seat lookup).",
+                     ParagraphStyle("n", parent=st["Normal"], fontSize=7.5, textColor=colors.HexColor("#5B6475")))
+
+    def footer(c, d):
+        c.saveState()
+        c.setFont("Helvetica", 7)
+        c.setFillColor(colors.HexColor("#5B6475"))
+        c.drawString(10 * mm, 6 * mm, f"Generated by CEMAS · {_stamp()}")
+        c.drawRightString(A4[0] - 10 * mm, 6 * mm, f"Page {d.page}")
+        c.restoreState()
+    doc.build([t, Spacer(1, 6), note], onFirstPage=footer, onLaterPages=footer)
     return buf.getvalue()
 
 
@@ -543,9 +698,9 @@ def master_workbook(payload: dict) -> bytes:
 def debarred_pdf(students: list, cutoff: float) -> bytes:
     buf = io.BytesIO()
     st = _styles()
-    doc = _doc(buf, f"Students debarred — attendance below {cutoff:g}%")
+    doc = _doc(buf, f"Detained students — attendance below {cutoff:g}%")
     story = [
-        Paragraph("Students Not Eligible to Appear — Attendance Shortage", st["title"]),
+        Paragraph("Detained Students List", st["title"]),
         Paragraph(f"Minimum attendance required: {cutoff:g}% · {len(students)} student(s) below the requirement",
                   st["sub"]),
         Spacer(1, 12),
@@ -576,6 +731,6 @@ def debarred_pdf(students: list, cutoff: float) -> bytes:
                                        style=TableStyle([("LINEABOVE", (0, 1), (-1, 1), 0.6, colors.HexColor("#5B6475")),
                                                          ("FONT", (0, 1), (-1, 1), "Helvetica", 8),
                                                          ("ALIGN", (0, 0), (-1, -1), "CENTER")]))]
-    deco = _page_decor("ATTENDANCE SHORTAGE")
+    deco = _page_decor("DETAINED STUDENTS")
     doc.build(story, onFirstPage=deco, onLaterPages=deco)
     return buf.getvalue()

@@ -151,6 +151,7 @@ class Run(db.Model):
     diagonal_conflicts: Mapped[int] = mapped_column(nullable=False, default=0, server_default="0")
     excluded: Mapped[int] = mapped_column(nullable=False, default=0, server_default="0")   # debarred by attendance
     cutoff: Mapped[float | None] = mapped_column(db.Float, nullable=True)                 # attendance cut-off used
+    papers: Mapped[str] = mapped_column(db.String(255), nullable=False, default="", server_default="")  # batch; "" = all
 
     def to_dict(self):
         return {"id": self.id, "exam_date": self.exam_date, "shift": self.shift, "strategy": self.strategy,
@@ -158,7 +159,8 @@ class Run(db.Model):
                 "rooms_used": self.rooms_used, "utilisation": self.utilisation, "conflicts": self.conflicts,
                 "lateral_conflicts": self.lateral_conflicts, "runtime_ms": self.runtime_ms,
                 "created_at": self.created_at.strftime("%Y-%m-%d %H:%M:%S"), "diagonal": bool(self.diagonal),
-                "diagonal_conflicts": self.diagonal_conflicts, "excluded": self.excluded, "cutoff": self.cutoff}
+                "diagonal_conflicts": self.diagonal_conflicts, "excluded": self.excluded, "cutoff": self.cutoff,
+                "papers": [p for p in (self.papers or "").split(",") if p]}
 
 
 class AppMeta(db.Model):

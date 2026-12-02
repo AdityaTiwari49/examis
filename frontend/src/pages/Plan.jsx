@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { enc, reportUrl } from '../api.js'
-import { Empty, ErrorPanel, GenerateForm, Loading, STRATEGY_LABEL } from '../components/ui.jsx'
+import { Empty, ErrorPanel, Loading, STRATEGY_LABEL } from '../components/ui.jsx'
+import { doorPlanCsv } from '../doorPlanCsv.js'
 import { useApi } from '../context.jsx'
 import { YEAR_COLORS, layoutLabel, pct, prettyDate, thousands, yearLabel, yearOf } from '../format.js'
 import SeatGrid from '../components/SeatGrid.jsx'
@@ -30,8 +31,8 @@ export default function Plan() {
         </div>
         <div className="actions">
           <Link className="btn" to={`/compare/${enc(date)}/${enc(shift)}`}>Compare strategies</Link>
-          <GenerateForm key={p.run?.id || 'none'} examDate={date} shift={shift} initial={p.run?.strategy || 'cagi'}
-                        label={p.rooms.length ? 'Regenerate' : 'Generate plan'} onDone={reload} />
+          <Link className="btn primary" to={`/generate/${enc(date)}/${enc(shift)}`}>
+            {sess?.status === 'partial' ? 'Seat remaining papers' : p.rooms.length ? 'Regenerate / edit rooms' : 'Generate plan'}</Link>
         </div>
       </div>
 
@@ -41,7 +42,7 @@ export default function Plan() {
 
       {!room ? (
         <section className="panel"><Empty title="No seating plan for this session yet">
-          Choose a strategy above and press Generate plan to see the room-by-room layout and download the charts.</Empty></section>
+          Press Generate plan above to choose the papers and rooms, then see the room-by-room layout and download the charts.</Empty></section>
       ) : (
         <>
           <nav className="room-tabs" aria-label="Rooms">
@@ -124,6 +125,14 @@ export default function Plan() {
                   <a className="btn" href={reportUrl(date, shift, 'attendance.pdf')}>All attendance sheets (PDF)</a>
                   <a className="btn" href={reportUrl(date, shift, 'notice-board.pdf')}>Notice-board list (PDF)</a>
                   <a className="btn" href={reportUrl(date, shift, 'master.xlsx')}>Master workbook (Excel)</a>
+                  <button type="button" className="btn" onClick={() => {
+                    const blob = new Blob([doorPlanCsv(p.rooms)], { type: 'text/csv' })
+                    const a = document.createElement('a')
+                    a.href = URL.createObjectURL(blob)
+                    a.download = `CEMAS_${date}_${shift}_door-plan.csv`
+                    a.click()
+                    URL.revokeObjectURL(a.href)
+                  }}>Door plan (CSV)</button>
                 </div>
               </section>
 

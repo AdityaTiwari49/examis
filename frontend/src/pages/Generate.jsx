@@ -1,0 +1,224 @@
+import { useEffect, useMemo, useState } from 'react'
+import { Link, useNavigate, useParams } from 'react-router-dom'
+import { api, enc } from '../api.js'
+import RoomEditor from '../components/RoomEditor.jsx'
+import { ErrorPanel, Loading, MiniMap, STRATEGY_LABEL, STRATEGY_ORDER } from '../components/ui.jsx'
+import { useApi, useFlash } from '../context.jsx'
+import { layoutLabel, ms, pct, prettyDate, thousands, yearLabel } from '../format.js'
+
+/**
+ * Generation page: choose which papers of the session to seat now (a batch), choose and design
+ * the rooms, preview the strategies, then generate. Rooms holding another batch of the same
+ * session are not offered (separate rooms per batch).
+ */
+export default function Generate() {
+  const { date, shift } = useParams()
+  const navigate = useNavigate()
+  const { flash } = useFlash()
+  const { data, error, loading, reload } = useApi(`/api/generate/${enc(date)}/${enc(shift)}/setup`)
+  const [papers, setPapers] = useState(null)         // Set of selected codes
+  const [rooms, setRooms] = useState(null)           // Set of selected room numbers
+  const [strategy, setStrategy] = useState('cagi')
+  const [preview, setPreview] = useState(null)
+  const [busy, setBusy] = useState('')
+  const [editor, setEditor] = useState(null)         // null | 'new' | room object
+
+  // default selection: papers not yet seated (or all if none seated); all rooms free for that selection
+  useEffect(() => {
+    if (!data || papers) return
+    const notSeated = data.papers.filter((p) => p.seated === 0).map((p) => p.code)
+    setPapers(new Set(notSeated.length ? notSeated : data.papers.map((p) => p.code)))
+  }, [data, papers])
+
+  const busyRoom = useMemo(() => {
+    // room -> papers of OTHER batches in it (only relevant when not all papers are selected)
+    const map = {}
+    if (!data || !papers) return map
+    const all = papers.size === data.papers.length
+    if (data.whole_plan) return map            // a whole-session plan is cleared by the first batch
+    data.rooms.forEach((r) => {
+      const others = r.papers_here.filter((c) => !papers.has(c))
+      if (!all && others.length) map[r.room_no] = others
+    })
+    return map
+  }, [data, papers])
+
+  useEffect(() => {
+    if (!data || !papers) return
+    setRooms((prev) => {
+      const free = data.rooms.filter((r) => !busyRoom[r.room_no]).map((r) => r.room_no)
+      if (!prev) return new Set(free)
+      return new Set([...prev].filter((r) => free.includes(r)))
+    })
+    setPreview(null)
+  }, [data, papers, busyRoom])
+
+  if (loading && !data) return <Loading label="Loading session…" />
+  if (error) return <ErrorPanel error={error} onRetry={reload} />
+  if (!papers || !rooms) return <Loading />
+
+  const selPapers = data.papers.filter((p) => papers.has(p.code))
+  const selRooms = data.rooms.filter((r) => rooms.has(r.room_no))
+  const students = selPapers.reduce((a, p) => a + p.eligible, 0)
+  const seats = selRooms.reduce((a, r) => a + r.seats, 0)
+  const allPapers = papers.size === data.papers.length
+  const s = data.settings
+
+  const toggle = (set, setter, key) => {
+    const n = new Set(set)
+    if (n.has(key)) n.delete(key); else n.add(key)
+    setter(n)
+  }
+  const body = () => ({
+    exam_date: date, shift, papers: allPapers ? null : [...papers], rooms: [...rooms],
+  })
+
+  const runPreview = async () => {
+    setBusy('preview')
+    try { setPreview(await api.post('/api/generate/preview', body())) } catch (err) { flash(err.message, 'error') } finally { setBusy('') }
+  }
+  const generate = async () => {
+    setBusy('generate')
+    try {
+      const res = await api.post('/api/generate', { ...body(), strategy })
+      flash(res.message, res.level)
+      navigate(`/plan/${enc(date)}/${enc(shift)}`)
+    } catch (err) { flash(err.message, 'error') } finally { setBusy('') }
+  }
+
+  return (
+    <>
+      <div className="page-head">
+        <div>
+          <div className="crumbs"><Link to="/">Sessions</Link> / {date} {shift} / Generate</div>
+          <h1>Generate seating — {prettyDate(date)}, {shift}</h1>
+          <p>Seat all papers together, or pick some papers now and the rest later — each batch gets its own rooms.
+            Rules: {s.diagonal_rule ? 'side, front–back and diagonal neighbours' : 'side and front–back neighbours'}
+            {s.attendance_rule ? `, attendance ≥ ${s.attendance_cutoff}%` : ', attendance rule off'}.</p>
+        </div>
+        <div className="actions">
+          <Link className="btn" to={`/plan/${enc(date)}/${enc(shift)}`}>View current plan</Link>
+        </div>
+      </div>
+
+      <div className="stack">
+        {/* ---------------- 1. Papers ---------------- */}
+        <section className="panel">
+          <div className="panel-head">
+            <div><h2>1. Papers to seat now</h2><p>{papers.size} of {data.papers.length} selected · {thousands(students)} eligible students</p></div>
+            <div className="actions">
+              <button type="button" className="btn sm" onClick={() => setPapers(new Set(data.papers.filter((p) => p.seated === 0).map((p) => p.code)))}>Not yet seated</button>
+              <button type="button" className="btn sm" onClick={() => setPapers(new Set(data.papers.map((p) => p.code)))}>All papers</button>
+              <button type="button" className="btn sm" onClick={() => setPapers(new Set())}>Clear</button>
+            </div>
+          </div>
+          <div className="table-wrap">
+            <table className="data">
+              <thead><tr><th /><th>Paper</th><th>Subject</th><th>Class</th><th className="r">Eligible</th><th className="r">Detained</th><th>Current plan</th></tr></thead>
+              <tbody>
+                {data.papers.map((p) => (
+                  <tr key={p.code} className="clickable" onClick={() => toggle(papers, setPapers, p.code)}>
+                    <td><input type="checkbox" checked={papers.has(p.code)} readOnly aria-label={`Select ${p.code}`} /></td>
+                    <td><strong>{p.code}</strong></td><td>{p.name}</td>
+                    <td>{p.classes.map((c) => `${c.branch} · ${yearLabel(c.semester)}`).join(', ')}</td>
+                    <td className="r num">{p.eligible}</td>
+                    <td className={`r num ${p.debarred ? 'bad' : ''}`}>{p.debarred}</td>
+                    <td>{p.seated ? <span className="badge allocated">{p.seated} seated · {p.rooms.join(', ')}</span>
+                      : <span className="badge pending">Not seated</span>}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {!allPapers && papers.size > 0 && data.whole_plan && (
+            <div className="panel-body"><small className="muted">The current plan seats the whole session together. Seating a batch clears it and starts afresh: only the selected papers are seated, from the first rooms; seat the other papers as later batches.</small></div>
+          )}
+          {!allPapers && papers.size > 0 && !data.whole_plan && data.papers.some((p) => papers.has(p.code) && p.seated) && (
+            <div className="panel-body"><small className="muted">Selected papers that are already seated will be re-seated; other papers keep their seats.</small></div>
+          )}
+        </section>
+
+        {/* ---------------- 2. Rooms ---------------- */}
+        <section className="panel">
+          <div className="panel-head">
+            <div><h2>2. Rooms</h2>
+              <p>{rooms.size} selected · {thousands(seats)} seats for {thousands(students)} students
+                {seats < students && <span className="bad"> — {thousands(students - seats)} more seats needed</span>}</p></div>
+            <div className="actions">
+              <button type="button" className="btn sm" onClick={() => setRooms(new Set(data.rooms.filter((r) => !busyRoom[r.room_no]).map((r) => r.room_no)))}>All free rooms</button>
+              <button type="button" className="btn sm" onClick={() => setRooms(new Set())}>Clear</button>
+              <button type="button" className="btn sm primary" onClick={() => setEditor('new')}>Add room</button>
+            </div>
+          </div>
+          <div className="bar cap" aria-hidden="true"><i style={{ width: `${Math.min(100, seats ? (students / seats) * 100 : 0)}%` }} className={seats < students ? 'over' : ''} /></div>
+          {editor && (
+            <div className="panel-body">
+              <RoomEditor room={editor === 'new' ? null : editor} onCancel={() => setEditor(null)}
+                          onSaved={(r) => { setEditor(null); if (r) setRooms((prev) => new Set([...(prev || []), r.room_no])); reload() }} />
+            </div>
+          )}
+          <div className="room-pick">
+            {data.rooms.map((r) => {
+              const blocked = busyRoom[r.room_no]
+              const on = rooms.has(r.room_no)
+              return (
+                <div key={r.room_no} className={`room-card ${on ? 'on' : ''} ${blocked ? 'blocked' : ''}`}>
+                  <label className="room-card-main">
+                    <input type="checkbox" checked={on} disabled={!!blocked} onChange={() => toggle(rooms, setRooms, r.room_no)} />
+                    <span>
+                      <strong>{r.room_no}</strong> <small className="muted">Block {r.block || '—'} · priority {r.priority}</small><br />
+                      <small>{r.rows} × {r.cols} · {layoutLabel(r.layout, r.cols)} · <b>{r.seats}</b> seats</small>
+                      {blocked && <><br /><small className="bad">Used by another batch: {blocked.join(', ')}</small></>}
+                    </span>
+                  </label>
+                  <div className="room-card-side">
+                    <MiniMap rows={r.rows} cols={r.cols} layout={r.layout} />
+                    <button type="button" className="btn sm" onClick={() => setEditor(r)}>Edit</button>
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        </section>
+
+        {/* ---------------- 3. Generate ---------------- */}
+        <section className="panel">
+          <div className="panel-head"><div><h2>3. Generate</h2><p>Preview runs all three strategies on exactly this selection; nothing is saved until you generate.</p></div></div>
+          <div className="panel-body form-stack">
+            <div className="actions">
+              <label className="sr-only" htmlFor="g-strategy">Strategy</label>
+              <select id="g-strategy" value={strategy} onChange={(e) => setStrategy(e.target.value)} style={{ width: 'auto' }}>
+                {STRATEGY_ORDER.map((k) => <option key={k} value={k}>{STRATEGY_LABEL[k]}</option>)}
+              </select>
+              <button type="button" className="btn" onClick={runPreview} disabled={!papers.size || !rooms.size || !!busy}>
+                {busy === 'preview' ? 'Running…' : 'Preview strategies'}</button>
+              <button type="button" className="btn primary" onClick={generate} disabled={!papers.size || !rooms.size || !!busy}>
+                {busy === 'generate' ? 'Generating…' : allPapers ? 'Generate seating for the whole session' : `Generate seating for ${papers.size} paper${papers.size === 1 ? '' : 's'}`}</button>
+            </div>
+            {preview && (
+              <div className="compare-grid">
+                {preview.order.map((k) => {
+                  const m = preview.metrics[k]
+                  return (
+                    <button type="button" key={k} onClick={() => setStrategy(k)}
+                            className={`panel strat pick ${strategy === k ? 'picked' : ''} ${k === 'cagi' ? 'best' : ''}`}>
+                      <h3>{STRATEGY_LABEL[k]}</h3>
+                      <div><div className={`big ${m.total_conflicts === 0 ? 'zero' : 'bad'}`}>{thousands(m.total_conflicts)}</div>
+                        <small>same-paper neighbours</small></div>
+                      <div className="facts">
+                        <div><span>Seated</span><strong className={m.unallocated_count ? 'bad' : ''}>{m.allocated_count} / {m.candidates_count}</strong></div>
+                        <div><span>Rooms used</span><strong>{m.rooms_used}</strong></div>
+                        <div><span>Utilisation</span><strong>{pct(m.utilisation_pct)}</strong></div>
+                        <div><span>Time</span><strong>{ms(m.runtime_ms)}</strong></div>
+                      </div>
+                    </button>
+                  )
+                })}
+              </div>
+            )}
+          </div>
+        </section>
+      </div>
+    </>
+  )
+}

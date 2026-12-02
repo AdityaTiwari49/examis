@@ -192,6 +192,8 @@ def list_sessions() -> list:
             status = "outdated"
         elif run and run.unallocated > 0:
             status = "incomplete"
+        elif a.n < int(r.candidates):
+            status = "partial"          # some papers of the session not seated yet (batch generation)
         else:
             status = "allocated"
         out.append({"exam_date": r.exam_date, "shift": r.shift, "papers": r.papers, "candidates": int(r.candidates),
@@ -211,23 +213,82 @@ def session_or_404(exam_date, shift):
         abort(404)
 
 
-def load_candidates(exam_date: str, shift: str, settings: dict | None = None) -> list:
-    """Algorithm 4.2 — candidate list via a single join on branch + semester, minus students debarred by attendance."""
+def load_candidates(exam_date: str, shift: str, settings: dict | None = None, papers: list | None = None) -> list:
+    """Algorithm 4.2 — candidate list via a single join on branch + semester, minus students debarred by attendance.
+    `papers` limits the list to some subject codes (batch generation)."""
     settings = settings or database.get_settings()
-    rows = db.session.execute(
-        select(Student.roll_no, Student.name, Student.branch, Schedule.subject_code)
-        .join(Schedule, class_join())
-        .where(Schedule.exam_date == exam_date, Schedule.shift == shift, eligible_clause(settings))
-        .order_by(Student.roll_no)
-    ).all()
+    stmt = (select(Student.roll_no, Student.name, Student.branch, Schedule.subject_code)
+            .join(Schedule, class_join())
+            .where(Schedule.exam_date == exam_date, Schedule.shift == shift, eligible_clause(settings)))
+    if papers:
+        stmt = stmt.where(Schedule.subject_code.in_(papers))
+    rows = db.session.execute(stmt.order_by(Student.roll_no)).all()
     return [Candidate(r.roll_no, r.subject_code, r.name, r.branch) for r in rows]
 
 
-def count_debarred(exam_date: str, shift: str, settings: dict) -> int:
+def count_debarred(exam_date: str, shift: str, settings: dict, papers: list | None = None) -> int:
     if not settings["attendance_rule"]:
         return 0
-    return scalar(select(func.count()).select_from(Student).join(Schedule, class_join())
-                  .where(Schedule.exam_date == exam_date, Schedule.shift == shift, debarred_clause(settings)))
+    stmt = (select(func.count()).select_from(Student).join(Schedule, class_join())
+            .where(Schedule.exam_date == exam_date, Schedule.shift == shift, debarred_clause(settings)))
+    if papers:
+        stmt = stmt.where(Schedule.subject_code.in_(papers))
+    return scalar(stmt)
+
+
+def session_papers(exam_date: str, shift: str) -> list:
+    return sorted({c for (c,) in db.session.execute(
+        select(Schedule.subject_code).where(Schedule.exam_date == exam_date, Schedule.shift == shift))})
+
+
+def rooms_busy_with_other_papers(exam_date: str, shift: str, papers: list) -> dict:
+    """{room_no: [paper codes]} for rooms already holding OTHER papers of this session (earlier batches)."""
+    rows = db.session.execute(
+        select(Allocation.room_no, Allocation.subject_code).distinct()
+        .where(Allocation.exam_date == exam_date, Allocation.shift == shift,
+               Allocation.subject_code.notin_(papers))).all()
+    busy = defaultdict(set)
+    for room_no, code in rows:
+        busy[room_no].add(code)
+    return {k: sorted(v) for k, v in busy.items()}
+
+
+def whole_session_plan(exam_date: str, shift: str) -> bool:
+    """True when the session's current seats come from a whole-session generation (not from batches).
+    A batch generated on top of such a plan starts afresh: the whole-session seats are cleared first."""
+    last = db.session.scalars(select(Run).where(Run.exam_date == exam_date, Run.shift == shift)
+                              .order_by(Run.id.desc()).limit(1)).first()
+    if last is None or (last.papers or "").strip():
+        return False
+    return scalar(select(func.count()).select_from(Allocation)
+                  .where(Allocation.exam_date == exam_date, Allocation.shift == shift)) > 0
+
+
+def batch_inputs(exam_date: str, shift: str, papers, room_nos, settings: dict):
+    """
+    Candidates and rooms for generating some papers of a session.
+    papers=None -> all papers, all rooms (whole-session generation, as before).
+    Otherwise rooms already used by other papers of the session are left out (separate rooms per batch),
+    and room_nos (if given) restricts the rooms further.
+    """
+    all_codes = session_papers(exam_date, shift)
+    if papers:
+        papers = sorted({str(p).strip().upper() for p in papers if str(p).strip()})
+        unknown = [p for p in papers if p not in all_codes]
+        if unknown:
+            raise ValueError(f"Not scheduled in this session: {', '.join(unknown)}")
+        if set(papers) == set(all_codes):
+            papers = None
+    rooms = load_rooms()
+    busy = (rooms_busy_with_other_papers(exam_date, shift, papers)
+            if papers and not whole_session_plan(exam_date, shift) else {})
+    if room_nos:
+        wanted = {str(r).strip().upper() for r in room_nos}
+        rooms = [r for r in rooms if r.room_no.upper() in wanted]
+    rooms = [r for r in rooms if r.room_no not in busy]
+    candidates = load_candidates(exam_date, shift, settings, papers)
+    excluded = count_debarred(exam_date, shift, settings, papers)
+    return papers, candidates, rooms, excluded, busy
 
 
 def to_room(r: RoomModel) -> Room:
@@ -242,11 +303,15 @@ def load_rooms() -> list:
     return [to_room(r) for r in db.session.scalars(select(RoomModel))]
 
 
-def save_allocation(exam_date: str, shift: str, result, excluded: int = 0, cutoff: float | None = None) -> Run:
-    """Replace the session's plan atomically (one transaction) and log the run."""
+def save_allocation(exam_date: str, shift: str, result, excluded: int = 0, cutoff: float | None = None,
+                    papers: list | None = None) -> Run:
+    """Replace the session's plan (or, with `papers`, only those papers' seats) atomically and log the run."""
     m = result.metrics
     try:
-        db.session.execute(delete(Allocation).where(Allocation.exam_date == exam_date, Allocation.shift == shift))
+        stmt = delete(Allocation).where(Allocation.exam_date == exam_date, Allocation.shift == shift)
+        if papers and not whole_session_plan(exam_date, shift):
+            stmt = stmt.where(Allocation.subject_code.in_(papers))
+        db.session.execute(stmt)
         if result.placements:
             db.session.execute(insert(Allocation), [
                 {"exam_date": exam_date, "shift": shift, "roll_no": p.roll_no, "subject_code": p.subject_code,
@@ -258,7 +323,8 @@ def save_allocation(exam_date: str, shift: str, result, excluded: int = 0, cutof
                   utilisation=m["utilisation_pct"], conflicts=m["total_conflicts"],
                   lateral_conflicts=m["lateral_conflicts"], runtime_ms=m["runtime_ms"],
                   diagonal=m["diagonal_rule"], diagonal_conflicts=m["diagonal_conflicts"],
-                  excluded=excluded, cutoff=cutoff, created_at=datetime.now().replace(microsecond=0))
+                  excluded=excluded, cutoff=cutoff, papers=",".join(papers or []),
+                  created_at=datetime.now().replace(microsecond=0))
         db.session.add(run)
         db.session.commit()
         return run
@@ -272,7 +338,7 @@ def session_payload(exam_date: str, shift: str) -> dict:
     rows = db.session.execute(
         select(Allocation.roll_no, Allocation.subject_code, Allocation.room_no, Allocation.seat_row,
                Allocation.seat_col, Allocation.seat_label, Student.name, Student.branch, Student.semester,
-               RoomModel.block, RoomModel.rows, RoomModel.cols, RoomModel.priority, RoomModel.layout,
+               Student.section, RoomModel.block, RoomModel.rows, RoomModel.cols, RoomModel.priority, RoomModel.layout,
                RoomModel.aisle_adjacent, func.coalesce(Schedule.subject_name, "").label("subject_name"))
         .join(Student, Student.roll_no == Allocation.roll_no)
         .join(RoomModel, RoomModel.room_no == Allocation.room_no)
@@ -380,16 +446,20 @@ def register_api(app: Flask) -> None:
         if not session_exists(exam_date, shift):
             return api_error("That examination session does not exist.", 404)
         settings = database.get_settings()
-        candidates, rooms = load_candidates(exam_date, shift, settings), load_rooms()
-        excluded = count_debarred(exam_date, shift, settings)
+        try:
+            papers, candidates, rooms, excluded, busy = batch_inputs(
+                exam_date, shift, data.get("papers"), data.get("rooms"), settings)
+        except ValueError as exc:
+            return api_error(str(exc))
         if not candidates:
             return api_error("No eligible candidates for this session — check the students, the schedule and the "
                              "attendance cut-off.")
         if not rooms:
-            return api_error("No rooms available. Upload room data first.")
+            return api_error("No rooms available. Upload room data first." if not busy else
+                             "No free rooms left: every selected room already holds another batch of this session.")
         result = allocate(candidates, rooms, strategy, settings["diagonal_rule"])
         save_allocation(exam_date, shift, result, excluded,
-                        settings["attendance_cutoff"] if settings["attendance_rule"] else None)
+                        settings["attendance_cutoff"] if settings["attendance_rule"] else None, papers)
         m = result.metrics
         rule = "side, front-back and diagonal" if settings["diagonal_rule"] else "side and front-back"
         msg = (f"{STRATEGIES[strategy]}: {m['allocated_count']:,} of {m['candidates_count']:,} candidates seated "
@@ -407,7 +477,68 @@ def register_api(app: Flask) -> None:
         if m["unallocated_count"]:
             msg += (f" {m['unallocated_count']} candidate(s) could not be seated — total capacity is "
                     f"{sum(r.capacity for r in rooms):,} seats. Add rooms and generate again.")
-        return {"metrics": m, "message": msg, "level": level}
+        if papers:
+            msg = f"Batch {', '.join(papers)} — " + msg
+        return {"metrics": m, "message": msg, "level": level, "papers": papers or []}
+
+    # ---------------- Generation page: papers, rooms, preview --------------- #
+    @app.get("/api/generate/<exam_date>/<shift>/setup")
+    @login_required
+    def generate_setup(exam_date, shift):
+        session_or_404(exam_date, shift)
+        settings = database.get_settings()
+        sched = db.session.scalars(select(Schedule).where(Schedule.exam_date == exam_date, Schedule.shift == shift)
+                                   .order_by(Schedule.subject_code)).all()
+        seated = dict(db.session.execute(
+            select(Allocation.subject_code, func.count()).where(Allocation.exam_date == exam_date,
+                                                                Allocation.shift == shift)
+            .group_by(Allocation.subject_code)).all())
+        rooms_of = defaultdict(set)
+        for room_no, code in db.session.execute(
+                select(Allocation.room_no, Allocation.subject_code).distinct()
+                .where(Allocation.exam_date == exam_date, Allocation.shift == shift)).all():
+            rooms_of[code].add(room_no)
+        by_code = {}
+        for s in sched:
+            p = by_code.setdefault(s.subject_code, {"code": s.subject_code, "name": s.subject_name, "classes": [],
+                                                   "eligible": 0, "registered": 0, "debarred": 0})
+            p["classes"].append({"branch": s.branch, "semester": s.semester, "year": year_of(s.semester)})
+        for code, p in by_code.items():
+            p["eligible"] = len(load_candidates(exam_date, shift, settings, [code]))
+            p["debarred"] = count_debarred(exam_date, shift, settings, [code])
+            p["seated"] = seated.get(code, 0)
+            p["rooms"] = sorted(rooms_of.get(code, set()), key=_natural_key)
+        room_papers = defaultdict(set)
+        for code, rs in rooms_of.items():
+            for r in rs:
+                room_papers[r].add(code)
+        rooms = [r.to_dict() | {"papers_here": sorted(room_papers.get(r.room_no, set()))}
+                 for r in db.session.scalars(select(RoomModel)).all()]
+        rooms.sort(key=lambda r: (r["priority"], _natural_key(r["room_no"])))
+        sess = next((s for s in list_sessions() if s["exam_date"] == exam_date and s["shift"] == shift), None)
+        return {"exam_date": exam_date, "shift": shift, "session": sess, "papers": list(by_code.values()),
+                "whole_plan": whole_session_plan(exam_date, shift),
+                "rooms": rooms, "settings": settings, "strategies": STRATEGIES}
+
+    @app.post("/api/generate/preview")
+    @login_required
+    def generate_preview():
+        """Run all three strategies on the chosen papers and rooms without saving anything."""
+        data = request.get_json(silent=True) or {}
+        exam_date, shift = str(data.get("exam_date", "")), str(data.get("shift", ""))
+        session_or_404(exam_date, shift)
+        settings = database.get_settings()
+        try:
+            papers, candidates, rooms, excluded, busy = batch_inputs(
+                exam_date, shift, data.get("papers"), data.get("rooms"), settings)
+        except ValueError as exc:
+            return api_error(str(exc))
+        if not candidates or not rooms:
+            return api_error("Choose at least one paper with eligible students and at least one free room.")
+        results = compare_all(candidates, rooms, settings["diagonal_rule"])
+        return {"metrics": {s: r.metrics for s, r in results.items()}, "order": ["sequential", "round_robin", "cagi"],
+                "candidates": len(candidates), "seats": sum(r.capacity for r in rooms), "rooms": len(rooms),
+                "excluded": excluded, "skipped_rooms": sorted(busy, key=_natural_key)}
 
     # ---------------- Upload ------------------------------------------------ #
     @app.get("/api/upload/info")
@@ -778,7 +909,7 @@ def register_api(app: Flask) -> None:
             name = '"' + r["name"].replace('"', '""') + '"'
             lines.append(f"{r['roll_no']},{name},{r['branch']},{r['semester']},{r['year']},{r['section']},{r['attendance']}")
         return send_file(io.BytesIO(("\n".join(lines) + "\n").encode("utf-8-sig")), mimetype="text/csv",
-                         as_attachment=True, download_name=f"CEMAS_debarred_below_{settings['attendance_cutoff']:g}.csv")
+                         as_attachment=True, download_name=f"CEMAS_detained_students_below_{settings['attendance_cutoff']:g}.csv")
 
     @app.get("/api/eligibility/debarred.pdf")
     @login_required
@@ -786,7 +917,7 @@ def register_api(app: Flask) -> None:
         settings = database.get_settings()
         pdf = reports.debarred_pdf(debarred_rows(settings), settings["attendance_cutoff"])
         return send_file(io.BytesIO(pdf), mimetype="application/pdf", as_attachment=True,
-                         download_name=f"CEMAS_debarred_below_{settings['attendance_cutoff']:g}.pdf")
+                         download_name=f"CEMAS_detained_students_below_{settings['attendance_cutoff']:g}.pdf")
 
     # ---------------- Public student lookup --------------------------------- #
     @app.get("/api/lookup")

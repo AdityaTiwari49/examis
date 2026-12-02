@@ -25,7 +25,6 @@ export function AppShell({ children }) {
           <NavLink to="/upload">{Icon.upload}Upload data</NavLink>
           <NavLink to="/records">{Icon.records}Records</NavLink>
           <NavLink to="/eligibility">{Icon.eligibility}Eligibility</NavLink>
-          <NavLink to="/designer">{Icon.designer}Room designer</NavLink>
           <span className="nav-sep">For students</span>
           <NavLink to="/lookup">{Icon.search}Seat lookup</NavLink>
         </nav>
@@ -49,7 +48,6 @@ export function PublicShell({ children }) {
         <Link className="brand" to="/lookup"><Brand sub="G.L. Bajaj Institute of Technology & Management" /></Link>
         <nav className="public-nav">
           <NavLink to="/lookup">Find my seat</NavLink>
-          <NavLink to="/designer">Room designer</NavLink>
           <Link className="signin" to="/login">Examination cell sign in</Link>
         </nav>
       </header>

@@ -20,6 +20,7 @@ export const seatLabel = (row, col) => `${colLetter(col)}${row + 1}`
 
 export const STATUS_LABEL = {
   allocated: 'Allocated', pending: 'Not generated', outdated: 'Data changed', incomplete: 'Incomplete',
+  partial: 'Partly seated',
 }
 
 /** Bench layout helpers. layout "2-3-2" -> benches [2,3,2]; "" -> one bench per seat (plain grid). */

@@ -37,8 +37,8 @@ export default function Eligibility() {
         </div>
         <div className="actions">
           <Link className="btn" to="/upload">Upload attendance</Link>
-          <a className="btn" href="/api/eligibility/debarred.csv">Below cut-off (CSV)</a>
-          <a className="btn primary" href="/api/eligibility/debarred.pdf">Below cut-off (PDF)</a>
+          <a className="btn" href="/api/eligibility/debarred.csv">Detained students list (CSV)</a>
+          <a className="btn primary" href="/api/eligibility/debarred.pdf">Detained students list (PDF)</a>
         </div>
       </div>
 

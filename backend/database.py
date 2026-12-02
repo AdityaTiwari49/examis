@@ -73,6 +73,7 @@ _ADDED_COLUMNS = [
     ("runs", "diagonal_conflicts", "INTEGER NOT NULL DEFAULT 0"),
     ("runs", "excluded", "INTEGER NOT NULL DEFAULT 0"),
     ("runs", "cutoff", "FLOAT NULL"),
+    ("runs", "papers", "VARCHAR(255) NOT NULL DEFAULT ''"),
 ]
 
 # --------------------------------------------------------------------------- #
