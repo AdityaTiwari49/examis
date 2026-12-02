@@ -1,0 +1,91 @@
+exam_date,shift,subject_code,subject_name,branch,semester
+2026-12-14,Morning,BAI301,Data Structures,CSE-AIML,3
+2026-12-14,Morning,BAI701,Deep Learning,CSE-AIML,7
+2026-12-14,Morning,BCE301,Building Materials and Construction,CE,3
+2026-12-14,Morning,BCE701,Design of Steel Structures,CE,7
+2026-12-14,Morning,BCS301,Data Structures,CSE,3
+2026-12-14,Morning,BCS701,Distributed Systems,CSE,7
+2026-12-14,Morning,BEC301,Electronic Devices,ECE,3
+2026-12-14,Morning,BEC701,VLSI Technology,ECE,7
+2026-12-14,Morning,BIT301,Data Structures,IT,3
+2026-12-14,Morning,BIT701,Cryptography and Network Security,IT,7
+2026-12-14,Morning,BME301,Engineering Mechanics,ME,3
+2026-12-14,Morning,BME701,Automobile Engineering,ME,7
+2026-12-14,Evening,BAI501,Database Management System,CSE-AIML,5
+2026-12-14,Evening,BCE501,Geotechnical Engineering,CE,5
+2026-12-14,Evening,BCS501,Database Management System,CSE,5
+2026-12-14,Evening,BEC501,Integrated Circuits,ECE,5
+2026-12-14,Evening,BIT501,Database Management System,IT,5
+2026-12-14,Evening,BME501,Heat and Mass Transfer,ME,5
+2026-12-15,Morning,BAI302,Computer Organization and Architecture,CSE-AIML,3
+2026-12-15,Morning,BAI702,Computer Vision,CSE-AIML,7
+2026-12-15,Morning,BCE302,Engineering Mechanics,CE,3
+2026-12-15,Morning,BCE702,Water Resources Engineering,CE,7
+2026-12-15,Morning,BCS302,Computer Organization and Architecture,CSE,3
+2026-12-15,Morning,BCS702,Cloud Computing,CSE,7
+2026-12-15,Morning,BEC302,Digital System Design,ECE,3
+2026-12-15,Morning,BEC702,Optical Communication,ECE,7
+2026-12-15,Morning,BIT302,Computer Organization and Architecture,IT,3
+2026-12-15,Morning,BIT702,Cloud Computing,IT,7
+2026-12-15,Morning,BME302,Thermodynamics,ME,3
+2026-12-15,Morning,BME702,Refrigeration and Air Conditioning,ME,7
+2026-12-15,Evening,BAI502,Machine Learning Techniques,CSE-AIML,5
+2026-12-15,Evening,BCE502,Structural Analysis,CE,5
+2026-12-15,Evening,BCS502,Compiler Design,CSE,5
+2026-12-15,Evening,BEC502,Microprocessor and Microcontroller,ECE,5
+2026-12-15,Evening,BIT502,Web Technology,IT,5
+2026-12-15,Evening,BME502,Strength of Materials,ME,5
+2026-12-16,Morning,BAI303,Discrete Structures and Theory of Logic,CSE-AIML,3
+2026-12-16,Morning,BAI703,Reinforcement Learning,CSE-AIML,7
+2026-12-16,Morning,BCE303,Surveying and Geomatics,CE,3
+2026-12-16,Morning,BCE703,Environmental Engineering,CE,7
+2026-12-16,Morning,BCS303,Discrete Structures and Theory of Logic,CSE,3
+2026-12-16,Morning,BCS703,Natural Language Processing,CSE,7
+2026-12-16,Morning,BEC303,Network Analysis and Synthesis,ECE,3
+2026-12-16,Morning,BEC703,Wireless and Mobile Communication,ECE,7
+2026-12-16,Morning,BIT303,Discrete Structures and Theory of Logic,IT,3
+2026-12-16,Morning,BIT703,Internet of Things,IT,7
+2026-12-16,Morning,BME303,Materials Engineering,ME,3
+2026-12-16,Morning,BME703,Power Plant Engineering,ME,7
+2026-12-16,Evening,BAI503,Design and Analysis of Algorithms,CSE-AIML,5
+2026-12-16,Evening,BCE503,Quantity Estimation and Management,CE,5
+2026-12-16,Evening,BCS503,Design and Analysis of Algorithms,CSE,5
+2026-12-16,Evening,BEC503,Digital Signal Processing,ECE,5
+2026-12-16,Evening,BIT503,Design and Analysis of Algorithms,IT,5
+2026-12-16,Evening,BME503,Industrial Engineering,ME,5
+2026-12-17,Morning,BAI304,Mathematics IV,CSE-AIML,3
+2026-12-17,Morning,BAI704,Big Data Analytics,CSE-AIML,7
+2026-12-17,Morning,BCE304,Mathematics IV,CE,3
+2026-12-17,Morning,BCE704,Bridge Engineering,CE,7
+2026-12-17,Morning,BCS304,Mathematics IV,CSE,3
+2026-12-17,Morning,BCS704,Renewable Energy Resources,CSE,7
+2026-12-17,Morning,BEC304,Mathematics IV,ECE,3
+2026-12-17,Morning,BEC704,Embedded Systems,ECE,7
+2026-12-17,Morning,BIT304,Mathematics IV,IT,3
+2026-12-17,Morning,BIT704,Data Warehousing and Mining,IT,7
+2026-12-17,Morning,BME304,Mathematics IV,ME,3
+2026-12-17,Morning,BME704,Mechatronics,ME,7
+2026-12-17,Evening,BAI504,Artificial Intelligence,CSE-AIML,5
+2026-12-17,Evening,BCE504,Transportation Engineering,CE,5
+2026-12-17,Evening,BCS504,Object Oriented System Design with C++,CSE,5
+2026-12-17,Evening,BEC504,Antenna and Wave Propagation,ECE,5
+2026-12-17,Evening,BIT504,Computer Networks,IT,5
+2026-12-17,Evening,BME504,Manufacturing Processes,ME,5
+2026-12-18,Morning,BAI305,Python Programming,CSE-AIML,3
+2026-12-18,Morning,BAI705,Project Management,CSE-AIML,7
+2026-12-18,Morning,BCE305,Fluid Mechanics,CE,3
+2026-12-18,Morning,BCE705,Project Management,CE,7
+2026-12-18,Morning,BCS305,Universal Human Values,CSE,3
+2026-12-18,Morning,BCS705,Project Management,CSE,7
+2026-12-18,Morning,BEC305,Signal System,ECE,3
+2026-12-18,Morning,BEC705,Project Management,ECE,7
+2026-12-18,Morning,BIT305,Technical Communication,IT,3
+2026-12-18,Morning,BIT705,Project Management,IT,7
+2026-12-18,Morning,BME305,Fluid Mechanics,ME,3
+2026-12-18,Morning,BME705,Project Management,ME,7
+2026-12-18,Evening,BAI505,Statistical Computing,CSE-AIML,5
+2026-12-18,Evening,BCE505,Concrete Technology,CE,5
+2026-12-18,Evening,BCS505,Machine Learning Techniques,CSE,5
+2026-12-18,Evening,BEC505,Control System,ECE,5
+2026-12-18,Evening,BIT505,Software Engineering,IT,5
+2026-12-18,Evening,BME505,Machine Design,ME,5

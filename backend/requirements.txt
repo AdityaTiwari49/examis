@@ -1,0 +1,13 @@
+# CEMAS backend — Python 3.10+ (tested on 3.13)
+Flask>=3.0,<4
+Werkzeug>=3.0,<4
+Flask-SQLAlchemy>=3.1
+SQLAlchemy>=2.0
+PyMySQL>=1.1           # MySQL driver used by DATABASE_URL=mysql+pymysql://...
+cryptography>=42       # needed by PyMySQL for MySQL 8 default auth (caching_sha2_password)
+python-dotenv>=1.0     # loads backend/.env
+pandas>=2.0
+openpyxl>=3.1
+reportlab>=4.0
+tabulate>=0.9          # markdown tables in experiments.py
+matplotlib>=3.7        # optional: charts in experiments.py --plots

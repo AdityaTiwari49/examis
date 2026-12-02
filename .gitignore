@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# Secrets and runtime data — never commit these
+.env
+backend/instance/
+*.db
+*.sqlite3
+
+# Generated output
+backend/results/
+
+# Node / React
+node_modules/
+frontend/dist/
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
