@@ -21,7 +21,6 @@ from werkzeug.security import generate_password_hash
 from models import AdminUser, AppMeta, db
 
 DEFAULT_ADMIN_USER = "admin"
-DEFAULT_ADMIN_PASSWORD = "REDACTED_CREDENTIAL"   # development default — override with env vars / create-admin
 
 
 @event.listens_for(Engine, "connect")
@@ -139,12 +138,12 @@ def migrate_schema() -> list:
 
 
 def seed_admin(username: str | None = None, password: str | None = None) -> bool:
-    if db.session.query(AdminUser.id).first():
+    password = password or os.environ.get("CEMAS_ADMIN_PASSWORD")
+    if not password or password == "YOUR_ADMIN_PASSWORD" or db.session.query(AdminUser.id).first():
         return False
     db.session.add(AdminUser(
         username=username or os.environ.get("CEMAS_ADMIN_USER", DEFAULT_ADMIN_USER),
-        password_hash=generate_password_hash(password or os.environ.get("CEMAS_ADMIN_PASSWORD",
-                                                                        DEFAULT_ADMIN_PASSWORD)),
+        password_hash=generate_password_hash(password),
     ))
     db.session.commit()
     return True
