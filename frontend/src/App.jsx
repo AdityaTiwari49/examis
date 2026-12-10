@@ -4,6 +4,7 @@ import { Loading } from './components/ui.jsx'
 import { useAuth } from './context.jsx'
 import Compare from './pages/Compare.jsx'
 import Dashboard from './pages/Dashboard.jsx'
+import Datesheet from './pages/Datesheet.jsx'
 import Generate from './pages/Generate.jsx'
 import Eligibility from './pages/Eligibility.jsx'
 import Login from './pages/Login.jsx'
@@ -50,6 +51,7 @@ export default function App() {
       <Route path="/designer" element={<Navigate to="/" replace />} />
       <Route element={<RequireAuth />}>
         <Route path="/" element={<Dashboard />} />
+        <Route path="/datesheet" element={<Datesheet />} />
         <Route path="/upload" element={<Upload />} />
         <Route path="/records" element={<Records />} />
         <Route path="/eligibility" element={<Eligibility />} />

@@ -7,6 +7,14 @@ import { useApi } from '../context.jsx'
 import { YEAR_COLORS, layoutLabel, pct, prettyDate, thousands, yearLabel, yearOf } from '../format.js'
 import SeatGrid from '../components/SeatGrid.jsx'
 
+function ReportLinks({ date, shift, label, kind, excelKind = kind, room, examType }) {
+  return <div className="report-links">
+    <strong>{label}</strong>
+    <a className="btn sm" aria-label={`${label} PDF`} href={reportUrl(date, shift, `${kind}.pdf`, room, examType)}>PDF</a>
+    <a className="btn sm" aria-label={`${label} Excel`} href={reportUrl(date, shift, `${excelKind}.xlsx`, room, examType)}>Excel</a>
+  </div>
+}
+
 export default function Plan() {
   const { date, shift } = useParams()
   const [params] = useSearchParams()
@@ -14,6 +22,7 @@ export default function Plan() {
   const [hlPaper, setHlPaper] = useState(null)
   const [query, setQuery] = useState('')
   const [colorBy, setColorBy] = useState('paper')
+  const [examType, setExamType] = useState('')
 
   if (loading && !p) return <Loading label="Loading seating plan…" />
   if (error) return <ErrorPanel error={error} onRetry={reload} />
@@ -45,6 +54,43 @@ export default function Plan() {
           Press Generate plan above to choose the papers and rooms, then see the room-by-room layout and download the charts.</Empty></section>
       ) : (
         <>
+          <section className="panel plan-downloads" id="downloads">
+            <div className="panel-head">
+              <h2>Exam downloads</h2>
+              <div className="field">
+                <label htmlFor="reports-exam-type">Exam type for mapping and distribution</label>
+                <select id="reports-exam-type" value={examType} onChange={(event) => setExamType(event.target.value)}>
+                  <option value="">General examination</option>
+                  {(p.exam_types || []).map((type) => <option key={type}>{type}</option>)}
+                </select>
+              </div>
+            </div>
+            <div className="panel-body report-groups">
+              <div>
+                <h3>Whole session</h3>
+                <ReportLinks date={date} shift={shift} label="Master seating plan" kind="notice-board" excelKind="master" />
+                <ReportLinks date={date} shift={shift} label="Mapping sheets" kind="mapping" examType={examType} />
+                <ReportLinks date={date} shift={shift} label="Distribution sheet" kind="distribution" examType={examType} />
+                <ReportLinks date={date} shift={shift} label="All room memos" kind="memo" />
+                <ReportLinks date={date} shift={shift} label="All door plans" kind="seating-chart" />
+                <ReportLinks date={date} shift={shift} label="All attendance sheets" kind="attendance" />
+                <button type="button" className="btn sm" onClick={() => {
+                  const blob = new Blob([doorPlanCsv(p.rooms)], { type: 'text/csv' })
+                  const link = document.createElement('a')
+                  link.href = URL.createObjectURL(blob)
+                  link.download = `CEMAS_${date}_${shift}_door-plan.csv`
+                  link.click()
+                  setTimeout(() => URL.revokeObjectURL(link.href), 1000)
+                }}>Door plans (CSV)</button>
+              </div>
+              <div>
+                <h3>Room {room.room_no}</h3>
+                <ReportLinks date={date} shift={shift} label="Room memo" kind="memo" room={room.room_no} />
+                <ReportLinks date={date} shift={shift} label="Door plan" kind="seating-chart" room={room.room_no} />
+                <ReportLinks date={date} shift={shift} label="Attendance sheet" kind="attendance" room={room.room_no} />
+              </div>
+            </div>
+          </section>
           <nav className="room-tabs" aria-label="Rooms">
             {p.rooms.map((r) => (
               <Link key={r.room_no} className="room-tab" to={`?room=${enc(r.room_no)}`}
@@ -111,28 +157,6 @@ export default function Plan() {
                   </ul>
                   )}
                   <div className="legend-total"><span>Candidates</span><span className="num">{room.occupied}</span></div>
-                </div>
-              </section>
-
-              <section className="panel">
-                <div className="panel-head"><h2>Downloads</h2></div>
-                <div className="panel-body downloads">
-                  <div className="dl-group">Room {room.room_no}</div>
-                  <a className="btn" href={reportUrl(date, shift, 'seating-chart.pdf', room.room_no)}>Seating chart (PDF)</a>
-                  <a className="btn" href={reportUrl(date, shift, 'attendance.pdf', room.room_no)}>Attendance sheet (PDF)</a>
-                  <div className="dl-group">Whole session</div>
-                  <a className="btn" href={reportUrl(date, shift, 'seating-chart.pdf')}>All seating charts (PDF)</a>
-                  <a className="btn" href={reportUrl(date, shift, 'attendance.pdf')}>All attendance sheets (PDF)</a>
-                  <a className="btn" href={reportUrl(date, shift, 'notice-board.pdf')}>Notice-board list (PDF)</a>
-                  <a className="btn" href={reportUrl(date, shift, 'master.xlsx')}>Master workbook (Excel)</a>
-                  <button type="button" className="btn" onClick={() => {
-                    const blob = new Blob([doorPlanCsv(p.rooms)], { type: 'text/csv' })
-                    const a = document.createElement('a')
-                    a.href = URL.createObjectURL(blob)
-                    a.download = `CEMAS_${date}_${shift}_door-plan.csv`
-                    a.click()
-                    URL.revokeObjectURL(a.href)
-                  }}>Door plan (CSV)</button>
                 </div>
               </section>
 

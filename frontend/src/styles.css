@@ -228,6 +228,33 @@ select { padding-right: 28px; }
 .filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; padding: 14px 20px; border-bottom: 1px solid var(--rule-soft); }
 .filters .field { min-width: 150px; }
 .filters .grow { flex: 1; min-width: 220px; }
+.datesheet-filters { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)) auto; gap: 12px; align-items: end; }
+.datesheet-filters .field { min-width: 0; }
+.datesheet-filter-label { color: var(--ink-soft); font-size: .86rem; font-weight: 600; }
+.datesheet-picker { position: relative; }
+.datesheet-picker summary { min-height: 38px; padding: 8px 11px; border: 1px solid var(--rule); border-radius: var(--r-ctl); cursor: pointer; }
+.datesheet-picker summary span { margin-left: 3px; }
+.datesheet-options { position: absolute; top: calc(100% + 5px); left: 0; z-index: 3; display: grid;
+  min-width: 100%; max-height: 230px; overflow: auto; margin: 0; padding: 6px;
+  background: var(--surface); border: 1px solid var(--rule); border-radius: var(--r-ctl); box-shadow: var(--shadow); }
+.datesheet-options label { display: flex; align-items: center; gap: 7px; min-height: 36px; padding: 4px 7px; white-space: nowrap; cursor: pointer; }
+.datesheet-options label:hover { background: var(--rule-soft); }
+.datesheet-schedule td:nth-child(2) { white-space: nowrap; }
+@media (max-width: 850px) {
+  .datesheet-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .datesheet-reset { justify-self: start; }
+}
+.datesheet-draft { padding: 14px 20px; }
+.datesheet-draft:empty { display: none; }
+.datesheet-paper { min-width: 0; padding: 12px; border: 1px solid var(--rule); border-radius: var(--r-ctl); }
+.datesheet-paper legend { padding: 0 6px; font-weight: 600; }
+.datesheet-paper-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 10px; align-items: end; }
+.datesheet-paper-fields .field { min-width: 0; }
+.datesheet-subject { grid-column: 1 / -1; }
+.datesheet-paper-fields input[type=date] {
+  font: inherit; color: var(--ink); background: #fff; border: 1px solid var(--rule);
+  border-radius: var(--r-ctl); padding: 8px 11px; min-height: 38px; width: 100%;
+}
 .pager { display: flex; justify-content: space-between; align-items: center; padding: 12px 20px; font-size: .86rem; color: var(--muted); gap: 10px; flex-wrap: wrap; }
 
 /* ---------- Seating plan ---------- */
@@ -292,10 +319,11 @@ select { padding-right: 28px; }
 .legend .cnt { font-weight: 600; }
 .legend .sub { grid-column: 2 / 4; font-size: .78rem; color: var(--muted); line-height: 1.3; }
 .legend-total { display: flex; justify-content: space-between; padding: 10px 10px 0; margin-top: 6px; border-top: 1px solid var(--rule-soft); font-weight: 600; }
-.downloads { display: grid; gap: 6px; }
-.downloads .btn { justify-content: flex-start; width: 100%; }
-.dl-group { font-size: .8rem; color: var(--muted); margin: 8px 0 2px; }
-.dl-group:first-child { margin-top: 0; }
+.plan-downloads { margin-bottom: 18px; }
+.report-groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 24px; }
+.report-groups h3 { margin-bottom: 8px; }
+.report-links { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 6px; align-items: center;
+  padding: 6px 0; border-top: 1px solid var(--rule-soft); font-size: .88rem; }
 .run-facts { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 16px; }
 .run-facts div span { display: block; font-size: .78rem; color: var(--muted); }
 .run-facts div strong { font: 600 1.15rem/1.2 var(--serif); }

@@ -55,6 +55,7 @@ class Student(db.Model):
     section: Mapped[str] = mapped_column(db.String(8), nullable=False, default="")
     # Overall attendance percentage (0–100); NULL = not uploaded yet (treated as eligible)
     attendance: Mapped[float | None] = mapped_column(db.Float, nullable=True)
+    attendance_override: Mapped[bool] = mapped_column(nullable=False, default=False, server_default="0")
 
     __table_args__ = (
         CheckConstraint("semester BETWEEN 1 AND 10", name="ck_students_semester"),
@@ -64,7 +65,7 @@ class Student(db.Model):
     def to_dict(self):
         return {"roll_no": self.roll_no, "name": self.name, "branch": self.branch,
                 "semester": self.semester, "year": year_of(self.semester), "section": self.section,
-                "attendance": self.attendance}
+                "attendance": self.attendance, "attendance_override": self.attendance_override}
 
 
 class Schedule(db.Model):
@@ -167,3 +168,9 @@ class AppMeta(db.Model):
     __tablename__ = "app_meta"
     key: Mapped[str] = mapped_column(db.String(64), primary_key=True)
     value: Mapped[str] = mapped_column(db.String(255), nullable=False)
+
+
+class DatesheetOption(db.Model):
+    __tablename__ = "datesheet_options"
+    key: Mapped[str] = mapped_column(db.String(64), primary_key=True)
+    value: Mapped[str] = mapped_column(db.Text, nullable=False)

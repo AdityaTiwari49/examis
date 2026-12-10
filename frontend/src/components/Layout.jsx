@@ -25,6 +25,7 @@ export function AppShell({ children }) {
           <NavLink to="/upload">{Icon.upload}Upload data</NavLink>
           <NavLink to="/records">{Icon.records}Records</NavLink>
           <NavLink to="/eligibility">{Icon.eligibility}Eligibility</NavLink>
+          <NavLink to="/datesheet">Datesheet</NavLink>
           <span className="nav-sep">For students</span>
           <NavLink to="/lookup">{Icon.search}Seat lookup</NavLink>
         </nav>

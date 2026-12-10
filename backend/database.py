@@ -69,6 +69,7 @@ _ADDED_COLUMNS = [
     ("rooms", "layout", "VARCHAR(64) NOT NULL DEFAULT ''"),
     ("rooms", "aisle_adjacent", "BOOLEAN NOT NULL DEFAULT 1"),
     ("students", "attendance", "FLOAT NULL"),
+    ("students", "attendance_override", "BOOLEAN NOT NULL DEFAULT 0"),
     ("runs", "diagonal", "BOOLEAN NOT NULL DEFAULT 0"),
     ("runs", "diagonal_conflicts", "INTEGER NOT NULL DEFAULT 0"),
     ("runs", "excluded", "INTEGER NOT NULL DEFAULT 0"),

@@ -15,8 +15,8 @@ export class ApiError extends Error {
 let onUnauthorized = () => {}
 export const setUnauthorizedHandler = (fn) => { onUnauthorized = fn }
 
-async function request(method, url, { json, form, signal } = {}) {
-  const headers = { Accept: 'application/json' }
+async function request(method, url, { json, form, signal, download = false } = {}) {
+  const headers = { Accept: download ? '*/*' : 'application/json' }
   let body
   if (json !== undefined) {
     headers['Content-Type'] = 'application/json'
@@ -39,12 +39,13 @@ async function request(method, url, { json, form, signal } = {}) {
   if (!res.ok) {
     throw new ApiError((data && (data.error || data.summary)) || `Request failed (${res.status})`, res.status, data)
   }
-  return data
+  return download ? res.blob() : data
 }
 
 export const api = {
   get: (url, opts) => request('GET', url, opts),
   post: (url, json, opts) => request('POST', url, { ...opts, json: json ?? {} }),
+  download: (url, json) => request('POST', url, { json, download: true }),
   upload: (url, file) => {
     const form = new FormData()
     form.append('file', file)
@@ -53,5 +54,9 @@ export const api = {
 }
 
 export const enc = encodeURIComponent
-export const reportUrl = (date, shift, kind, room) =>
-  `/api/reports/${enc(date)}/${enc(shift)}/${kind}${room ? `?room=${enc(room)}` : ''}`
+export const reportUrl = (date, shift, kind, room, examType) => {
+  const query = new URLSearchParams()
+  if (room) query.set('room', room)
+  if (examType) query.set('exam_type', examType)
+  return `/api/reports/${enc(date)}/${enc(shift)}/${kind}${query.size ? `?${query}` : ''}`
+}

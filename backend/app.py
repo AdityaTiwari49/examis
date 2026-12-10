@@ -7,15 +7,20 @@ Prod:  cd ../frontend && npm run build     -> Flask also serves frontend/dist at
 """
 from __future__ import annotations
 
+import csv
+import hashlib
 import io
+import json
 import os
 import secrets
 from collections import Counter, defaultdict
-from datetime import datetime
+from datetime import date, datetime
 from functools import wraps
 from math import ceil
 from pathlib import Path
+from types import SimpleNamespace
 
+from pandas import DataFrame
 from dotenv import load_dotenv
 from flask import Flask, abort, jsonify, request, send_file, send_from_directory, session
 from sqlalchemy import and_, case, delete, distinct, func, insert, or_, select
@@ -24,20 +29,55 @@ from werkzeug.exceptions import HTTPException
 from werkzeug.security import check_password_hash
 
 import database
+import exam_documents
 import importer
 import reports
 from allocator import (STRATEGIES, Candidate, Room, _natural_key, allocate, compare_all, fewest_rooms,
                        format_layout, parse_layout)
-from models import AdminUser, Allocation, AppMeta, RoomModel, Run, Schedule, Student, db, year_of
+from models import AdminUser, Allocation, AppMeta, DatesheetOption, RoomModel, Run, Schedule, Student, db, year_of
 
 BASE_DIR = Path(__file__).resolve().parent
 FRONTEND_DIST = (BASE_DIR.parent / "frontend" / "dist").resolve()
 MAX_UPLOAD_MB = 10
+XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 load_dotenv(BASE_DIR / ".env")
 
 
 def shift_order(col):
     return case((col == "Morning", 0), (col == "Evening", 1), else_=2)
+
+
+def datesheet_draft(raw_rows):
+    if not isinstance(raw_rows, list) or not raw_rows or len(raw_rows) > 2000:
+        raise ValueError("Enter between 1 and 2,000 datesheet rows.")
+    limits = {"exam_date": 10, "shift": 16, "branch": 32, "subject_code": 32, "subject_name": 160}
+    slots = set()
+    papers = []
+    for index, raw in enumerate(raw_rows, 1):
+        if not isinstance(raw, dict):
+            raise ValueError(f"Row {index}: enter the paper details.")
+        fields = {}
+        for field, limit in limits.items():
+            value = raw.get(field)
+            label = field.replace("_", " ").capitalize()
+            if not isinstance(value, str) or not value.strip() or len(value.strip()) > limit:
+                raise ValueError(f"Row {index}: {label} must have 1 to {limit} characters.")
+            fields[field] = value.strip()
+        try:
+            exam_date = date.fromisoformat(fields["exam_date"])
+            if exam_date.isoformat() != fields["exam_date"]:
+                raise ValueError
+        except ValueError:
+            raise ValueError(f"Row {index}: enter a valid exam date.") from None
+        semester = raw.get("semester")
+        if type(semester) is not int or not 1 <= semester <= 10:
+            raise ValueError(f"Row {index}: choose a semester from 1 to 10.")
+        slot = (exam_date, fields["shift"].casefold(), fields["branch"].casefold(), semester)
+        if slot in slots:
+            raise ValueError(f"Row {index}: this branch and semester already has an exam on that date and shift.")
+        slots.add(slot)
+        papers.append(SimpleNamespace(**fields, semester=semester))
+    return papers
 
 
 # --------------------------------------------------------------------------- #
@@ -156,11 +196,16 @@ def eligible_clause(settings: dict):
     """SQL condition for 'may sit the exam'. Missing attendance counts as eligible."""
     if not settings["attendance_rule"]:
         return Student.roll_no.isnot(None)
-    return or_(Student.attendance.is_(None), Student.attendance >= settings["attendance_cutoff"])
+    return or_(Student.attendance_override.is_(True), Student.attendance.is_(None),
+               Student.attendance >= settings["attendance_cutoff"])
 
 
 def debarred_clause(settings: dict):
-    return and_(Student.attendance.isnot(None), Student.attendance < settings["attendance_cutoff"])
+    return and_(Student.attendance_override.is_(False), Student.attendance < settings["attendance_cutoff"])
+
+
+def attendance_qualified(settings):
+    return or_(Student.attendance_override.is_(True), Student.attendance >= settings["attendance_cutoff"])
 
 
 def list_sessions() -> list:
@@ -661,7 +706,9 @@ def register_api(app: Flask) -> None:
     def plan(exam_date, shift):
         session_or_404(exam_date, shift)
         sess = next((s for s in list_sessions() if s["exam_date"] == exam_date and s["shift"] == shift), None)
-        return payload_json(session_payload(exam_date, shift)) | {"session": sess, "strategies": STRATEGIES}
+        return payload_json(session_payload(exam_date, shift)) | {
+            "session": sess, "strategies": STRATEGIES, "exam_types": exam_documents.EXAM_TYPES,
+        }
 
     # ---------------- Strategy comparison ----------------------------------- #
     @app.get("/api/compare/<exam_date>/<shift>")
@@ -706,6 +753,10 @@ def register_api(app: Flask) -> None:
         room = request.args.get("room")
         if room and room not in {r["room_no"] for r in p["rooms"]}:
             abort(404)
+        exam_type = request.args.get("exam_type", "")
+        if exam_type and exam_type not in exam_documents.EXAM_TYPES:
+            abort(400, description="Select a valid exam type.")
+        p["exam_type"] = exam_type
         return p, ([room] if room else None)
 
     def fname(exam_date, shift, kind, room=None, ext="pdf"):
@@ -742,6 +793,124 @@ def register_api(app: Flask) -> None:
                          mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                          as_attachment=True, download_name=fname(exam_date, shift, "master-list", ext="xlsx"))
 
+
+    @app.get("/api/reports/<exam_date>/<shift>/<any('seating-chart',attendance,mapping,distribution,memo):kind>.xlsx")
+    @login_required
+    def report_workbook(exam_date, shift, kind):
+        payload, rooms = report_payload(exam_date, shift)
+        data = exam_documents.report_excel(kind, payload, rooms)
+        return send_file(io.BytesIO(data), mimetype=XLSX, as_attachment=True,
+                         download_name=fname(exam_date, shift, kind, rooms[0] if rooms else None, ext="xlsx"))
+
+    def datesheet_catalog():
+        return [json.loads(value) for value in db.session.scalars(select(DatesheetOption.value))]
+
+    def save_datesheet_options(options):
+        values = {json.dumps(option, sort_keys=True, ensure_ascii=False) for option in options}
+        database.upsert(DatesheetOption.__table__, [
+            {"key": hashlib.sha256(value.encode()).hexdigest(), "value": value} for value in sorted(values)
+        ], ["key"], ["value"])
+        db.session.commit()
+
+    @app.get("/api/datesheet")
+    @login_required
+    def datesheet_options():
+        papers = db.session.scalars(select(Schedule).order_by(
+            Schedule.exam_date, shift_order(Schedule.shift), Schedule.branch, Schedule.semester)).all()
+        return {"papers": [paper.to_dict() for paper in papers], "exam_types": exam_documents.EXAM_TYPES,
+                "options": datesheet_catalog()}
+
+    @app.post("/api/datesheet/options")
+    @login_required
+    def add_datesheet_option():
+        option = request.get_json(silent=True)
+        if not isinstance(option, dict):
+            return api_error("Enter a datesheet option.")
+        field = option.get("field")
+        if field == "paper":
+            try:
+                paper, = datesheet_draft([{**option, "exam_date": "2000-01-01", "shift": "Morning"}])
+            except ValueError as error:
+                return api_error(str(error))
+            entry = {"field": field, "branch": paper.branch, "semester": paper.semester,
+                     "subject_code": paper.subject_code, "subject_name": paper.subject_name}
+        elif field in ("branch", "shift"):
+            value = option.get("value")
+            limit = 32 if field == "branch" else 16
+            if not isinstance(value, str) or not 1 <= len(value.strip()) <= limit:
+                return api_error(f"Enter a {field} of up to {limit} characters.")
+            entry = {"field": field, "value": value.strip()}
+        else:
+            return api_error("Choose a branch, shift, or paper.")
+        save_datesheet_options([entry])
+        return {"options": datesheet_catalog()}
+
+    @app.post("/api/datesheet/schedule")
+    @login_required
+    def save_draft_to_schedule():
+        form = request.get_json(silent=True)
+        try:
+            papers = datesheet_draft(form.get("rows") if isinstance(form, dict) else None)
+        except ValueError as error:
+            return api_error(str(error))
+
+        clean, result = importer.validate(DataFrame([vars(paper) for paper in papers]), "schedule")
+        if result.duplicates:
+            return api_error("Two draft rows share the same date, shift, branch and semester after normalization.")
+        if not result.ok or len(clean) != len(papers):
+            return api_error("Check all draft rows for valid dates and required paper details.")
+        for field, limit in (("shift", 16), ("branch", 32), ("subject_code", 32)):
+            if clean[field].str.len().gt(limit).any():
+                return api_error(f"{field.replace('_', ' ').capitalize()} must fit in {limit} characters.")
+
+        result.stored = importer.store(clean, "schedule", result)
+        return result.to_dict()
+
+    @app.post("/api/datesheet/<any(pdf,xlsx):format>")
+    @login_required
+    def datesheet_download(format):
+        form = request.get_json(silent=True)
+        if not isinstance(form, dict) or form.get("exam_type") not in exam_documents.EXAM_TYPES:
+            return api_error("Select an exam type.")
+        timings = form.get("timings", {})
+        if not isinstance(timings, dict) or any(not isinstance(t, str) or len(t) > 48 for t in timings.values()):
+            return api_error("Enter a time range of up to 48 characters for each shift.")
+        if "rows" in form:
+            try:
+                papers = datesheet_draft(form["rows"])
+            except ValueError as error:
+                return api_error(str(error))
+        else:
+            ids = form.get("ids")
+            if not isinstance(ids, list) or not ids or any(type(i) is not int or i < 1 for i in ids):
+                return api_error("Select at least one scheduled paper.")
+            papers = db.session.scalars(select(Schedule).where(Schedule.id.in_(set(ids)))).all()
+            if len(papers) != len(set(ids)):
+                return api_error("The schedule changed. Refresh the selection and try again.", 409)
+        exam_type = form["exam_type"]
+        render = exam_documents.datesheet_pdf if format == "pdf" else exam_documents.datesheet_excel
+        document = render(exam_type, papers, timings)
+        if "rows" in form:
+            save_datesheet_options([entry for paper in papers for entry in (
+                {"field": "shift", "value": paper.shift},
+                {"field": "branch", "value": paper.branch},
+                {"field": "paper", "branch": paper.branch, "semester": paper.semester,
+                 "subject_code": paper.subject_code, "subject_name": paper.subject_name},
+            )])
+        return send_file(io.BytesIO(document), mimetype="application/pdf" if format == "pdf" else XLSX,
+                         as_attachment=True, download_name=f"CEMAS_{exam_type.replace(' ', '-')}_Datesheet.{format}")
+
+    @app.get("/api/reports/<exam_date>/<shift>/<any(mapping,distribution,memo):kind>.pdf")
+    @login_required
+    def report_exam_cell(exam_date, shift, kind):
+        payload, rooms = report_payload(exam_date, shift)
+        if kind == "memo":
+            pdf = exam_documents.room_memo_pdf(payload, rooms)
+        else:
+            make_pdf = {"mapping": exam_documents.mapping_pdf, "distribution": exam_documents.distribution_pdf}[kind]
+            pdf = make_pdf(payload)
+        return send_file(io.BytesIO(pdf), mimetype="application/pdf", as_attachment=True,
+                         download_name=fname(exam_date, shift, kind, rooms[0] if kind == "memo" and rooms else None))
 
     # ---------------- Room Designer (public simulation, admin save) ---------- #
     DESIGN_MAX_CANDIDATES, DESIGN_MAX_ROOMS, DESIGN_MAX_SIDE = 5000, 60, 40
@@ -854,7 +1023,7 @@ def register_api(app: Flask) -> None:
         if status == "debarred":
             stmt = stmt.where(debarred_clause(settings))
         elif status == "eligible":
-            stmt = stmt.where(Student.attendance >= settings["attendance_cutoff"])
+            stmt = stmt.where(attendance_qualified(settings))
         elif status == "missing":
             stmt = stmt.where(Student.attendance.is_(None))
         if branch:
@@ -869,19 +1038,20 @@ def register_api(app: Flask) -> None:
     @login_required
     def eligibility():
         settings = database.get_settings()
-        cut = settings["attendance_cutoff"]
         summary = db.session.execute(
             select(Student.branch, Student.semester, func.count().label("total"),
-                   func.coalesce(func.sum(case((Student.attendance >= cut, 1), else_=0)), 0).label("eligible"),
-                   func.coalesce(func.sum(case((Student.attendance < cut, 1), else_=0)), 0).label("debarred"),
+                   func.coalesce(func.sum(case((attendance_qualified(settings), 1), else_=0)), 0).label("eligible"),
+                   func.coalesce(func.sum(case((debarred_clause(settings), 1), else_=0)), 0).label("debarred"),
                    func.coalesce(func.sum(case((Student.attendance.is_(None), 1), else_=0)), 0).label("missing"),
+                   func.sum(case((and_(Student.attendance.is_(None), Student.attendance_override.is_(False)), 1),
+                                 else_=0)).label("missing_without_override"),
                    func.avg(Student.attendance).label("average"))
             .group_by(Student.branch, Student.semester).order_by(Student.branch, Student.semester)).all()
         args = request.args
         status = args.get("status", "debarred")
         page = max(args.get("page", 1, type=int), 1)
-        per_page = 50
-        stmt = eligibility_query(settings, status, args.get("branch"), args.get("semester"), args.get("q", "").strip())
+        per_page = 15
+        stmt = eligibility_query(settings, status, args.get("branch"), args.get("semester", type=int), args.get("q", "").strip())
         total = scalar(select(func.count()).select_from(stmt.subquery()))
         pages = max(ceil(total / per_page), 1)
         page = min(page, pages)
@@ -889,35 +1059,67 @@ def register_api(app: Flask) -> None:
                                    .limit(per_page).offset((page - 1) * per_page)).all()
         classes = [{"branch": r.branch, "semester": r.semester, "year": year_of(r.semester), "total": r.total,
                     "eligible": int(r.eligible), "debarred": int(r.debarred), "missing": int(r.missing),
+                    "eligible_for_seating": r.total if not settings["attendance_rule"] else r.eligible + r.missing_without_override,
                     "average": round(r.average, 1) if r.average is not None else None} for r in summary]
         totals = {k: sum(c[k] for c in classes) for k in ("total", "eligible", "debarred", "missing")}
         return {"settings": settings, "classes": classes, "totals": totals, "status": status,
                 "items": [i.to_dict() for i in items], "total": total, "page": page, "pages": pages,
                 "per_page": per_page}
 
-    def debarred_rows(settings):
-        rows = db.session.scalars(select(Student).where(debarred_clause(settings))
-                                  .order_by(Student.branch, Student.semester, Student.roll_no)).all()
+    @app.post("/api/eligibility/<roll_no>/allowance")
+    @login_required
+    def eligibility_allowance(roll_no):
+        form = request.get_json(silent=True)
+        if not isinstance(form, dict) or type(form.get("allowed")) is not bool:
+            return api_error("Choose whether to allow the student.")
+        student = db.session.get(Student, roll_no, with_for_update=True)
+        if student is None:
+            abort(404)
+        if student.attendance_override != form["allowed"]:
+            student.attendance_override = form["allowed"]
+            database.mark_data_changed()
+            db.session.commit()
+        return {"student": student.to_dict()}
+
+    def eligibility_rows(settings, status):
+        stmt = eligibility_query(settings, status, request.args.get("branch"),
+                                 request.args.get("semester", type=int), request.args.get("q", "").strip())
+        rows = db.session.scalars(stmt.order_by(Student.branch, Student.semester, Student.roll_no)).all()
         return [r.to_dict() for r in rows]
 
-    @app.get("/api/eligibility/debarred.csv")
+    @app.get("/api/eligibility/<any(debarred,eligible):status>.csv")
     @login_required
-    def debarred_csv():
+    def eligibility_csv(status):
         settings = database.get_settings()
-        lines = ["roll_no,name,branch,semester,year,section,attendance"]
-        for r in debarred_rows(settings):
-            name = '"' + r["name"].replace('"', '""') + '"'
-            lines.append(f"{r['roll_no']},{name},{r['branch']},{r['semester']},{r['year']},{r['section']},{r['attendance']}")
-        return send_file(io.BytesIO(("\n".join(lines) + "\n").encode("utf-8-sig")), mimetype="text/csv",
-                         as_attachment=True, download_name=f"CEMAS_detained_students_below_{settings['attendance_cutoff']:g}.csv")
+        columns = ["roll_no", "name", "branch", "semester", "year", "section", "attendance"]
+        if status == "eligible":
+            columns.append("attendance_override")
+        stream = io.StringIO(newline="")
+        writer = csv.writer(stream)
+        writer.writerow(columns)
+        writer.writerows([r[col] for col in columns] for r in eligibility_rows(settings, status))
+        label = "detained" if status == "debarred" else "eligible"
+        return send_file(io.BytesIO(stream.getvalue().encode("utf-8-sig")), mimetype="text/csv",
+                         as_attachment=True, download_name=f"CEMAS_{label}_students.csv")
 
-    @app.get("/api/eligibility/debarred.pdf")
+    @app.get("/api/eligibility/<any(debarred,eligible):status>.pdf")
     @login_required
-    def debarred_pdf():
+    def eligibility_pdf(status):
         settings = database.get_settings()
-        pdf = reports.debarred_pdf(debarred_rows(settings), settings["attendance_cutoff"])
+        label = "detained" if status == "debarred" else "eligible"
+        pdf = reports.debarred_pdf(eligibility_rows(settings, status), settings["attendance_cutoff"],
+                                  eligible=status == "eligible")
         return send_file(io.BytesIO(pdf), mimetype="application/pdf", as_attachment=True,
-                         download_name=f"CEMAS_detained_students_below_{settings['attendance_cutoff']:g}.pdf")
+                         download_name=f"CEMAS_{label}_students.pdf")
+
+    @app.get("/api/eligibility/<any(debarred,eligible):status>.xlsx")
+    @login_required
+    def eligibility_workbook(status):
+        settings = database.get_settings()
+        label = "detained" if status == "debarred" else "eligible"
+        data = exam_documents.eligibility_excel(eligibility_rows(settings, status), settings["attendance_cutoff"], status)
+        return send_file(io.BytesIO(data), mimetype=XLSX, as_attachment=True,
+                         download_name=f"CEMAS_{label}_students.xlsx")
 
     # ---------------- Public student lookup --------------------------------- #
     @app.get("/api/lookup")
@@ -940,7 +1142,7 @@ def register_api(app: Flask) -> None:
             .order_by(Schedule.exam_date, shift_order(Schedule.shift))
         ).mappings().all()
         settings = database.get_settings()
-        debarred = bool(settings["attendance_rule"] and student.attendance is not None
+        debarred = bool(settings["attendance_rule"] and not student.attendance_override and student.attendance is not None
                         and student.attendance < settings["attendance_cutoff"])
         return {"student": student.to_dict(), "papers": [dict(r) for r in rows],
                 "eligibility": {"debarred": debarred, "attendance": student.attendance,

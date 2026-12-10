@@ -19,6 +19,7 @@ import re
 from collections import defaultdict
 from datetime import date, datetime
 from typing import Dict, Iterable, List
+from xml.sax.saxutils import escape
 
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
@@ -463,20 +464,23 @@ def attendance_pdf(payload: dict, room_nos: List[str] | None = None) -> bytes:
     for idx, room in enumerate(rooms):
         if idx:
             story.append(PageBreak())
-        story.append(Paragraph(f"Invigilator Attendance Sheet — Room {room['room_no']}", st["h2"]))
+        story.append(Paragraph(f"Invigilator Attendance Sheet — Room {escape(room['room_no'])}", st["h2"]))
         meta = (f"<b>Date:</b> {pretty_date(payload['exam_date'])} &nbsp;&nbsp; <b>Shift:</b> {payload['shift']}"
-                f" &nbsp;&nbsp; <b>Block:</b> {room['block'] or '—'} &nbsp;&nbsp; <b>Candidates allotted:</b> "
+                f" &nbsp;&nbsp; <b>Block:</b> {escape(room['block'] or '—')} &nbsp;&nbsp; <b>Candidates allotted:</b> "
                 f"{len(room['seats'])} &nbsp;&nbsp; <b>Papers:</b> "
-                + ", ".join(f"{p['code']} — {year_label(p['semester'])} ({p['count']})" for p in room["papers"]))
+                + ", ".join(f"{escape(p['code'])} — {year_label(p['semester'])} ({p['count']})" for p in room["papers"]))
         story.append(Paragraph(meta, st["body"]))
         story.append(Spacer(1, 6))
-        head = ["S.No", "Seat", "Roll No", "Student Name", "Class / Year", "Paper", "Answer Book No.", "Signature"]
+        head = ["S.No", "Seat", "Roll No", "Student Name", "Class / Year", "Paper", "Book No.", "Signature"]
         data = [head]
         for n, a in enumerate(room["ordered"], 1):
-            data.append([str(n), a["seat_label"], a["roll_no"], Paragraph(a["name"], st["cell"]),
-                         Paragraph(f"{a['branch']}<br/>{year_label(a['semester'])}", st["cell"]), a["subject_code"], "", ""])
-        widths = [10 * mm, 11 * mm, 29 * mm, 44 * mm, 21 * mm, 17 * mm, 26 * mm, 24 * mm]
-        t = Table(data, colWidths=widths, repeatRows=1, rowHeights=[16] + [21] * (len(data) - 1))
+            group = " / ".join(filter(None, [a["branch"], a["section"]]))
+            data.append([str(n), a["seat_label"], Paragraph(escape(a["roll_no"]), st["cell"]),
+                         Paragraph(escape(a["name"]), st["cell"]),
+                         Paragraph(f"{escape(group)}<br/>{year_label(a['semester'])}", st["cell"]),
+                         Paragraph(escape(a["subject_code"]), st["cell"]), "", ""])
+        widths = [10 * mm, 11 * mm, 28 * mm, 39 * mm, 23 * mm, 19 * mm, 22 * mm, 25 * mm]
+        t = Table(data, colWidths=widths, repeatRows=1, minRowHeights=[16] + [23] * (len(data) - 1))
         t.setStyle(TableStyle([
             ("BACKGROUND", (0, 0), (-1, 0), _HEAD_BG),
             ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
@@ -695,23 +699,29 @@ def master_workbook(payload: dict) -> bytes:
 # --------------------------------------------------------------------------- #
 # 5. Debarred (attendance shortage) list
 # --------------------------------------------------------------------------- #
-def debarred_pdf(students: list, cutoff: float) -> bytes:
+def debarred_pdf(students: list, cutoff: float, *, eligible: bool = False) -> bytes:
     buf = io.BytesIO()
     st = _styles()
-    doc = _doc(buf, f"Detained students — attendance below {cutoff:g}%")
+    title = "Eligible Students List" if eligible else "Detained Students List"
+    criteria = "eligible by attendance or manual allowance" if eligible else "below the requirement without an allowance"
+    doc = _doc(buf, title)
     story = [
-        Paragraph("Detained Students List", st["title"]),
-        Paragraph(f"Minimum attendance required: {cutoff:g}% · {len(students)} student(s) below the requirement",
+        Paragraph(title, st["title"]),
+        Paragraph(f"Minimum attendance required: {cutoff:g}% · {len(students)} student(s) {criteria}",
                   st["sub"]),
         Spacer(1, 12),
     ]
     if not students:
-        story.append(Paragraph("No student is below the attendance requirement.", st["body"]))
+        story.append(Paragraph("No students match this list.", st["body"]))
     else:
         data = [["S.No", "Roll No", "Student Name", "Branch", "Year (Sem)", "Section", "Attendance"]]
         for i, r in enumerate(students, 1):
-            data.append([str(i), r["roll_no"], Paragraph(r["name"], st["cell"]), r["branch"],
-                         f"{year_label(r['semester'])} ({r['semester']})", r["section"] or "—", f"{r['attendance']:g}%"])
+            attendance = "—" if r["attendance"] is None else f"{r['attendance']:g}%"
+            if r.get("attendance_override"):
+                attendance += " *"
+            data.append([str(i), Paragraph(escape(r["roll_no"]), st["cell"]), Paragraph(escape(r["name"]), st["cell"]),
+                         Paragraph(escape(r["branch"]), st["cell"]), f"{year_label(r['semester'])} ({r['semester']})",
+                         Paragraph(escape(r["section"] or "—"), st["cell"]), attendance])
         t = Table(data, colWidths=[11 * mm, 30 * mm, 50 * mm, 25 * mm, 24 * mm, 16 * mm, 22 * mm], repeatRows=1)
         t.setStyle(TableStyle([
             ("BACKGROUND", (0, 0), (-1, 0), _HEAD_BG),
@@ -719,18 +729,20 @@ def debarred_pdf(students: list, cutoff: float) -> bytes:
             ("FONT", (0, 0), (-1, 0), "Helvetica-Bold", 8),
             ("FONT", (0, 1), (-1, -1), "Helvetica", 8),
             ("FONT", (1, 1), (1, -1), "Helvetica-Bold", 8),
-            ("TEXTCOLOR", (-1, 1), (-1, -1), colors.HexColor("#B8322A")),
+            ("TEXTCOLOR", (-1, 1), (-1, -1), colors.HexColor("#176342" if eligible else "#B8322A")),
             ("ALIGN", (-1, 0), (-1, -1), "RIGHT"),
             ("GRID", (0, 0), (-1, -1), 0.5, _GRID),
             ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
             ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F5F7FA")]),
         ]))
         story.append(t)
+        if eligible and any(r.get("attendance_override") for r in students):
+            story.extend([Spacer(1, 6), Paragraph("* Manually allowed to sit the exam.", st["body"])])
         story += [Spacer(1, 26), Table([["", "", ""], ["Class Coordinator", "Head of Department", "Examination Superintendent"]],
                                        colWidths=[60 * mm] * 3, rowHeights=[20, 14],
                                        style=TableStyle([("LINEABOVE", (0, 1), (-1, 1), 0.6, colors.HexColor("#5B6475")),
                                                          ("FONT", (0, 1), (-1, 1), "Helvetica", 8),
                                                          ("ALIGN", (0, 0), (-1, -1), "CENTER")]))]
-    deco = _page_decor("DETAINED STUDENTS")
+    deco = _page_decor(title.upper())
     doc.build(story, onFirstPage=deco, onLaterPages=deco)
     return buf.getvalue()

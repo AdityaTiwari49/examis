@@ -80,7 +80,7 @@ export default function Dashboard() {
                           {s.status === 'partial' ? 'Seat remaining papers' : s.allocated ? 'Regenerate' : 'Generate'}</Link></td>
                         <td>
                           <div className="actions">
-                            <Link className="btn sm" to={`/plan/${enc(s.exam_date)}/${enc(s.shift)}`}>Plan</Link>
+                            <Link className="btn sm" to={`/plan/${enc(s.exam_date)}/${enc(s.shift)}`}>Plan &amp; downloads</Link>
                             <Link className="btn sm" to={`/compare/${enc(s.exam_date)}/${enc(s.shift)}`}>Compare</Link>
                           </div>
                         </td>
