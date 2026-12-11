@@ -1,6 +1,6 @@
 """Reference-based print forms and editable Excel exports."""
 import io
-from collections import Counter, defaultdict
+from collections import defaultdict
 from datetime import date
 from xml.sax.saxutils import escape
 
@@ -49,7 +49,7 @@ def pdf(story, title, wide=False):
     return buffer.getvalue()
 
 
-def excel(sheets, *, wide=True, grid=True):
+def excel(sheets, *, wide=True, grid=True, repeat_rows=0):
     """Use the same cells and merges for the reference-based Excel exports."""
     workbook = Workbook()
     workbook.remove(workbook.active)
@@ -64,6 +64,8 @@ def excel(sheets, *, wide=True, grid=True):
         sheet.sheet_properties.pageSetUpPr.fitToPage = True
         sheet.page_setup.fitToWidth = 1
         sheet.page_setup.fitToHeight = 0
+        if repeat_rows:
+            sheet.print_title_rows = f"1:{repeat_rows}"
         for column, width in enumerate(widths, 1):
             sheet.column_dimensions[get_column_letter(column)].width = max(6, width / 1.9)
         for index, row in enumerate(rows, 1):
@@ -148,15 +150,15 @@ def datesheet_excel(exam_type, papers, timings):
 
 
 def mapping_forms(payload):
-    bundles = Counter((a["semester"], a["subject_code"], a["subject_name"])
-                      for room in payload["rooms"] for a in room["ordered"])
-    for (semester, code, name), count in sorted(bundles.items()):
+    bundles = {(a["semester"], a["subject_code"], a["subject_name"])
+               for room in payload["rooms"] for a in room["ordered"]}
+    for semester, code, name in sorted(bundles):
         session = " ".join(filter(None, (payload.get("exam_type"), academic_session(payload["exam_date"]))))
         lines = ["GL BAJAJ", "Institute of Technology & Management", "Approved by AICTE & Affiliated to AKTU",
                  "", "MAPPING SHEET", session, "",
                  f"Date of Exam: {date.fromisoformat(payload['exam_date']).strftime('%d-%m-%Y')}",
                  f"Year / Sem: {year_label(semester)} / {roman(semester)} Sem.",
-                 f"Subject Name (Code): {name}", f"CODE: {code}", f"No. of Copies: {count}"]
+                 f"Subject Name (Code): {name}", f"CODE: {code}"]
         yield f"{code} Sem {semester}", lines
 
 
@@ -203,7 +205,7 @@ def mapping_pdf(payload):
     for _, lines in mapping_forms(payload):
         if story:
             story.append(PageBreak())
-        for index, line in enumerate(lines):
+        for index, line in enumerate([*lines, "No. of Copies: ____________________"]):
             size = 27 if index in (0, 4) else 12
             style = ParagraphStyle("cover", fontName="Times-Bold", fontSize=size, leading=size + 4,
                                    spaceAfter=11, alignment=TA_CENTER)
@@ -240,12 +242,70 @@ def room_memo_pdf(payload, room_nos=None):
     return pdf(story, "Room Memo")
 
 
+def attendance_forms(payload, room_nos=None):
+    widths = [10, 11, 29, 38, 23, 19, 21, 26]
+    for room in payload["rooms"]:
+        number = room["room_no"]
+        if room_nos and number not in room_nos:
+            continue
+        rows, spans = full_rows([
+            INSTITUTE_HEADING,
+            "EXAMINATION CELL - ATTENDANCE SHEET",
+            f"Date: {payload['exam_date']}   |   Shift: {payload['shift']}   |   Room: {number}   |   Block: {room['block'] or '—'}",
+        ], len(widths))
+        rows.append(["S.No.", "Seat", "Roll No.", "Student Name", "Class / Year", "Paper", "Book No.", "Signature"])
+        for index, student in enumerate(room["ordered"], 1):
+            group = " / ".join(filter(None, [student["branch"], student["section"]]))
+            rows.append([index, student["seat_label"], student["roll_no"], student["name"],
+                         f"{group}\n{year_label(student['semester'])}", student["subject_code"], "", ""])
+        footer = len(rows)
+        rows.extend([
+            ["Total allotted", "", len(room["ordered"]), "Present", "", "Absent", "", ""],
+            ["Roll numbers of absentees", "", "", "", "", "", "", ""],
+            ["Invigilator 1", "", "", "", "Invigilator 2", "", "", ""],
+            ["Name:", "", "", "", "Name:", "", "", ""],
+            ["Signature:", "", "", "", "Signature:", "", "", ""],
+        ])
+        spans.extend([
+            ((0, footer), (1, footer)), ((6, footer), (7, footer)),
+            ((0, footer + 1), (2, footer + 1)), ((3, footer + 1), (7, footer + 1)),
+            ((0, footer + 2), (3, footer + 2)), ((4, footer + 2), (7, footer + 2)),
+        ])
+        for row in (footer + 3, footer + 4):
+            spans.extend([((0, row), (1, row)), ((2, row), (3, row)),
+                          ((5, row), (7, row))])
+        yield number, rows, widths, spans, [0, 1, 2, 3, footer, footer + 2]
+
+
+def attendance_pdf(payload, room_nos=None):
+    story = []
+    for _, rows, widths, spans, bold in attendance_forms(payload, room_nos):
+        if story:
+            story.append(PageBreak())
+        grid = form(rows, widths, spans=spans, bold=bold, height=21, font=7.5)
+        grid.repeatRows = 4
+        grid.setStyle(TableStyle([
+            ("TOPPADDING", (0, 0), (-1, -1), 2),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+            ("NOSPLIT", (0, -6), (-1, -1)),
+        ]))
+        story.append(grid)
+    if not story:
+        story.append(Paragraph("No allocations found for this session."))
+    return pdf(story, "Attendance Sheet")
+
+
 def report_excel(kind, payload, room_nos=None):
     if kind == "distribution":
         return excel(distribution_forms(payload))
     if kind == "mapping":
-        return excel(((name, [[line] for line in lines], [175], [], [0, 4])
-                      for name, lines in mapping_forms(payload)), wide=False, grid=False)
+        sheets = []
+        for name, lines in mapping_forms(payload):
+            rows, spans = full_rows(lines, 2)
+            sheets.append((name, [*rows, ["No. of Copies:", ""]], [87.5, 87.5], spans, [0, 4]))
+        return excel(sheets, wide=False, grid=False)
+    if kind == "attendance":
+        return excel(attendance_forms(payload, room_nos), wide=False, repeat_rows=4)
     if kind == "memo":
         sheets = []
         for name, rows, widths, spans, bold in memo_forms(payload, room_nos):
@@ -263,26 +323,17 @@ def report_excel(kind, payload, room_nos=None):
     for room in payload["rooms"]:
         if room_nos and room["room_no"] not in room_nos:
             continue
-        if kind == "attendance":
-            headers = ["S.No.", "Seat", "Roll No.", "Student Name", "Class / Year", "Paper", "Book No.", "Signature"]
-            widths = [12, 12, 31, 43, 27, 20, 20, 25]
-            data = [[index, a["seat_label"], a["roll_no"], a["name"],
-                     f"{a['branch']} {a['section']} / {year_label(a['semester'])}", a["subject_code"], "", ""]
-                    for index, a in enumerate(room["ordered"], 1)]
-            footer = ["Total allotted", len(room["ordered"]), "Present", "", "Absent", "", "Invigilator 1", "Invigilator 2"]
-            data.append(footer)
-        else:
-            columns = [col for group in _seat_groups(room) for col in group]
-            headers = ["Row", *[f"Column {col + 1}" for col in columns]]
-            widths = [12, *([38] * len(columns))]
-            data = []
-            for row in range(room["rows"]):
-                seats = [room["seats"].get((row, col)) for col in columns]
-                data.append([row + 1, *[f"{a['seat_label']}  {a['roll_no']}\n{a['subject_code']}" if a else "" for a in seats]])
+        columns = [col for group in _seat_groups(room) for col in group]
+        headers = ["Row", *[f"Column {col + 1}" for col in columns]]
+        widths = [12, *([38] * len(columns))]
+        data = []
+        for row in range(room["rows"]):
+            seats = [room["seats"].get((row, col)) for col in columns]
+            data.append([row + 1, *[f"{a['seat_label']}  {a['roll_no']}\n{a['subject_code']}" if a else "" for a in seats]])
         rows, spans = full_rows([INSTITUTE, f"{kind.replace('-', ' ').title()} | Room {room['room_no']} | "
                                  f"{payload['exam_date']} {payload['shift']}"], len(headers))
         sheets.append((room["room_no"], rows + [headers] + data, widths, spans, range(3)))
-    return excel(sheets, wide=kind != "attendance")
+    return excel(sheets)
 
 
 def eligibility_excel(students, cutoff, status):

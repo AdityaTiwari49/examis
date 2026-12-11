@@ -247,7 +247,7 @@ export default function Designer() {
             <div className="field"><label htmlFor="nrooms">Number of rooms</label>
               <input id="nrooms" type="number" min="1" max="60" value={roomsWanted} onChange={(e) => setRoomsWanted(e.target.value)}
                      placeholder={capacity ? `Automatic (at least ${Math.max(1, Math.ceil(totalStudents / capacity))} by seat count)` : 'Automatic'} />
-              <small className="muted">Leave blank and CEMAS finds the fewest rooms that keep every rule; it tells you if that needs too many.</small>
+              <small className="muted">Leave blank and ExamEZ finds the fewest rooms that keep every rule; it tells you if that needs too many.</small>
             </div>
             <button className="btn primary" type="submit" disabled={busy || !shapeOk}>{busy ? 'Seating…' : 'Seat students'}</button>
           </div>
@@ -285,7 +285,7 @@ export default function Designer() {
               </div>
               {result.seats_total < result.students && (
                 <div className="flash warning">Only {result.seats_total} seats for {result.students} students, so {result.students - result.seats_total} cannot
-                  be seated in any arrangement. You need at least {result.min_rooms} rooms — leave Number of rooms blank to let CEMAS choose.</div>
+                  be seated in any arrangement. You need at least {result.min_rooms} rooms — leave Number of rooms blank to let ExamEZ choose.</div>
               )}
               {result.metrics.cagi.rule_stepped_down && (
                 <div className="hint-box">With {Object.keys(result.colors).length} paper{Object.keys(result.colors).length === 1 ? '' : 's'} the diagonal rule
@@ -298,7 +298,7 @@ export default function Designer() {
               )}
               {result.metrics.cagi.lateral_conflicts > 0 && result.metrics.cagi.unallocated_count === 0 && (
                 <div className="hint-box">The rooms are too full for one paper, so {result.metrics.cagi.lateral_conflicts} pair(s) of the same paper had to sit
-                  side by side. One paper can fill at most half of a room without that. Leave Number of rooms blank (CEMAS suggests {result.suggested_rooms}) or add a room.</div>
+                  side by side. One paper can fill at most half of a room without that. Leave Number of rooms blank (ExamEZ suggests {result.suggested_rooms}) or add a room.</div>
               )}
               {result.metrics[view.strategy].unallocated_count > 0 && (
                 <div className="flash warning">{result.metrics[view.strategy].unallocated_count} students could not be seated with {STRATEGY_LABEL[view.strategy]}.

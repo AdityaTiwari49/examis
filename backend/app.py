@@ -24,7 +24,7 @@ from pandas import DataFrame
 from dotenv import load_dotenv
 from flask import Flask, abort, jsonify, request, send_file, send_from_directory, session
 from sqlalchemy import and_, case, delete, distinct, func, insert, or_, select
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from werkzeug.exceptions import HTTPException
 from werkzeug.security import check_password_hash
 
@@ -774,7 +774,7 @@ def register_api(app: Flask) -> None:
     @login_required
     def report_attendance(exam_date, shift):
         p, rooms = report_payload(exam_date, shift)
-        return send_file(io.BytesIO(reports.attendance_pdf(p, rooms)), mimetype="application/pdf",
+        return send_file(io.BytesIO(exam_documents.attendance_pdf(p, rooms)), mimetype="application/pdf",
                          as_attachment=True,
                          download_name=fname(exam_date, shift, "attendance", rooms[0] if rooms else "all-rooms"))
 
@@ -803,13 +803,19 @@ def register_api(app: Flask) -> None:
                          download_name=fname(exam_date, shift, kind, rooms[0] if rooms else None, ext="xlsx"))
 
     def datesheet_catalog():
-        return [json.loads(value) for value in db.session.scalars(select(DatesheetOption.value))]
+        catalog = {"options": [], "removed_options": []}
+        for value in db.session.scalars(select(DatesheetOption.value)):
+            option = json.loads(value)
+            catalog["removed_options" if option.pop("removed", False) else "options"].append(option)
+        return catalog
 
-    def save_datesheet_options(options):
+    def save_datesheet_options(options, *, removed=False, replace=True):
         values = {json.dumps(option, sort_keys=True, ensure_ascii=False) for option in options}
         database.upsert(DatesheetOption.__table__, [
-            {"key": hashlib.sha256(value.encode()).hexdigest(), "value": value} for value in sorted(values)
-        ], ["key"], ["value"])
+            {"key": hashlib.sha256(value.encode()).hexdigest(),
+             "value": json.dumps({**json.loads(value), "removed": True}, ensure_ascii=False) if removed else value}
+            for value in sorted(values)
+        ], ["key"], ["value"] if replace else [])
         db.session.commit()
 
     @app.get("/api/datesheet")
@@ -818,32 +824,58 @@ def register_api(app: Flask) -> None:
         papers = db.session.scalars(select(Schedule).order_by(
             Schedule.exam_date, shift_order(Schedule.shift), Schedule.branch, Schedule.semester)).all()
         return {"papers": [paper.to_dict() for paper in papers], "exam_types": exam_documents.EXAM_TYPES,
-                "options": datesheet_catalog()}
+                **datesheet_catalog()}
+
+    def parse_datesheet_option(option):
+        if not isinstance(option, dict):
+            raise ValueError("Enter a datesheet option.")
+        field = option.get("field")
+        if field == "paper":
+            paper, = datesheet_draft([{**option, "exam_date": "2000-01-01", "shift": "Morning"}])
+            return {"field": field, "branch": paper.branch, "semester": paper.semester,
+                    "subject_code": paper.subject_code, "subject_name": paper.subject_name}
+        if field in ("branch", "shift"):
+            value = option.get("value")
+            limit = 32 if field == "branch" else 16
+            if not isinstance(value, str) or not 1 <= len(value.strip()) <= limit:
+                raise ValueError(f"Enter a {field} of up to {limit} characters.")
+            return {"field": field, "value": value.strip()}
+        raise ValueError("Choose a branch, shift, or paper.")
 
     @app.post("/api/datesheet/options")
     @login_required
     def add_datesheet_option():
-        option = request.get_json(silent=True)
-        if not isinstance(option, dict):
-            return api_error("Enter a datesheet option.")
-        field = option.get("field")
-        if field == "paper":
-            try:
-                paper, = datesheet_draft([{**option, "exam_date": "2000-01-01", "shift": "Morning"}])
-            except ValueError as error:
-                return api_error(str(error))
-            entry = {"field": field, "branch": paper.branch, "semester": paper.semester,
-                     "subject_code": paper.subject_code, "subject_name": paper.subject_name}
-        elif field in ("branch", "shift"):
-            value = option.get("value")
-            limit = 32 if field == "branch" else 16
-            if not isinstance(value, str) or not 1 <= len(value.strip()) <= limit:
-                return api_error(f"Enter a {field} of up to {limit} characters.")
-            entry = {"field": field, "value": value.strip()}
-        else:
-            return api_error("Choose a branch, shift, or paper.")
+        try:
+            entry = parse_datesheet_option(request.get_json(silent=True))
+        except ValueError as error:
+            return api_error(str(error))
         save_datesheet_options([entry])
-        return {"options": datesheet_catalog()}
+        return datesheet_catalog()
+
+    @app.post("/api/datesheet/options/remove")
+    @login_required
+    def remove_datesheet_options():
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict) or not isinstance(body.get("options"), list) or not body["options"]:
+            return api_error("Choose a custom datesheet option to remove.")
+        try:
+            entries = [parse_datesheet_option(option) for option in body["options"]]
+        except ValueError as error:
+            return api_error(str(error))
+        papers = db.session.scalars(select(Schedule)).all()
+        protected = {
+            "branch": {p.branch.casefold() for p in papers},
+            "shift": {"morning", "evening"} | {p.shift.casefold() for p in papers},
+            "paper": {(p.branch.casefold(), p.semester, p.subject_code.casefold(), p.subject_name.casefold()) for p in papers},
+        }
+        for entry in entries:
+            field = entry["field"]
+            key = (entry["branch"].casefold(), entry["semester"], entry["subject_code"].casefold(),
+                   entry["subject_name"].casefold()) if field == "paper" else entry["value"].casefold()
+            if key in protected[field]:
+                return api_error("Only custom options can be removed.", 409)
+        save_datesheet_options(entries, removed=True)
+        return datesheet_catalog()
 
     @app.post("/api/datesheet/schedule")
     @login_required
@@ -896,7 +928,7 @@ def register_api(app: Flask) -> None:
                 {"field": "branch", "value": paper.branch},
                 {"field": "paper", "branch": paper.branch, "semester": paper.semester,
                  "subject_code": paper.subject_code, "subject_name": paper.subject_name},
-            )])
+            )], replace=False)
         return send_file(io.BytesIO(document), mimetype="application/pdf" if format == "pdf" else XLSX,
                          as_attachment=True, download_name=f"CEMAS_{exam_type.replace(' ', '-')}_Datesheet.{format}")
 
@@ -1002,6 +1034,85 @@ def register_api(app: Flask) -> None:
         db.session.commit()
         return {"message": f"Room {room_no} {'updated' if existed else 'saved'}: {room.rows} rows, "
                            f"{room.layout_label}, {room.capacity} seats.", "room": db.session.get(RoomModel, room_no).to_dict()}
+
+    def room_layout_request(data):
+        room_nos = data.get("room_nos") if isinstance(data, dict) else None
+        if not isinstance(room_nos, list) or not room_nos or any(
+            not isinstance(number, str) or not number.strip() or len(number.strip()) > 32 for number in room_nos
+        ):
+            raise ValueError("Provide at least one room number of up to 32 characters.")
+        layout = data.get("layout", "")
+        if not isinstance(layout, str) or len(layout) > 64:
+            raise ValueError("Enter a bench layout of up to 64 characters.")
+        if type(data.get("rows")) is not int or (not layout.strip() and type(data.get("cols")) is not int):
+            raise ValueError("Rows and columns must be whole numbers.")
+        if type(data.get("aisle_adjacent", True)) is not bool:
+            raise ValueError("Choose whether students across an aisle count as neighbours.")
+        return [number.strip().upper() for number in room_nos], _design_room(data)
+
+    @app.post("/api/designer/create-rooms")
+    @login_required
+    def designer_create_rooms():
+        data = request.get_json(silent=True)
+        try:
+            numbers, template = room_layout_request(data)
+        except ValueError as exc:
+            return api_error(str(exc))
+        if len(set(numbers)) != len(numbers):
+            return api_error("Each new room number must be different.")
+        if any(len(number) > 32 for number in numbers):
+            return api_error("Room numbers must fit in 32 characters.")
+        block, priority = data.get("block", ""), data.get("priority", 1)
+        if not isinstance(block, str) or len(block.strip().upper()) > 16:
+            return api_error("Enter a block of up to 16 characters.")
+        if type(priority) is not int or not 1 <= priority <= 2_147_483_647:
+            return api_error("Enter a positive whole number for room priority.")
+        existing = db.session.scalars(select(RoomModel.room_no)
+                                      .where(func.upper(RoomModel.room_no).in_(numbers))).all()
+        if existing:
+            return api_error(f"These rooms already exist: {', '.join(sorted(existing))}. Use Edit room to change them.", 409)
+        layout = format_layout(template.layout)
+        db.session.add_all(RoomModel(room_no=number, block=block.strip().upper(), priority=priority,
+                                    rows=template.rows, cols=template.cols, layout=layout,
+                                    aisle_adjacent=template.aisle_adjacent) for number in numbers)
+        try:
+            db.session.flush()
+        except IntegrityError:
+            db.session.rollback()
+            return api_error("A room number already exists. Refresh the room list and try again.", 409)
+        database.mark_data_changed()
+        db.session.commit()
+        count = len(numbers)
+        return {"message": f"Added {count} {'room' if count == 1 else 'rooms'}.", "room_nos": numbers}, 201
+
+    @app.post("/api/designer/apply-layout")
+    @login_required
+    def designer_apply_layout():
+        try:
+            numbers, template = room_layout_request(request.get_json(silent=True))
+        except ValueError as exc:
+            return api_error(str(exc))
+
+        targets = set(numbers)
+        rooms = db.session.scalars(select(RoomModel).where(RoomModel.room_no.in_(targets))
+                                   .order_by(RoomModel.room_no).with_for_update()).all()
+        missing = targets - {room.room_no.upper() for room in rooms}
+        if missing:
+            return api_error(f"Rooms no longer in the room list: {', '.join(sorted(missing))}.", 409)
+
+        shape = (template.rows, template.cols, format_layout(template.layout), template.aisle_adjacent)
+        changed = 0
+        for room in rooms:
+            if (room.rows, room.cols, room.layout, room.aisle_adjacent) != shape:
+                room.rows, room.cols, room.layout, room.aisle_adjacent = shape
+                changed += 1
+        if changed:
+            database.mark_data_changed()
+        db.session.commit()
+        message = f"Layout updated for {changed} {'room' if changed == 1 else 'rooms'}."
+        if not changed:
+            message = "The selected rooms already use this layout."
+        return {"message": message, "updated": changed}
 
     # ---------------- Examination rules ------------------------------------- #
     @app.get("/api/settings")

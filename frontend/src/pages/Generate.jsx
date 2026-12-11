@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { api, enc } from '../api.js'
 import RoomEditor from '../components/RoomEditor.jsx'
-import { ErrorPanel, Loading, MiniMap, STRATEGY_LABEL, STRATEGY_ORDER } from '../components/ui.jsx'
+import { ErrorPanel, Loading, STRATEGY_LABEL, STRATEGY_ORDER } from '../components/ui.jsx'
 import { useApi, useFlash } from '../context.jsx'
 import { layoutLabel, ms, pct, prettyDate, thousands, yearLabel } from '../format.js'
 
@@ -21,7 +21,8 @@ export default function Generate() {
   const [strategy, setStrategy] = useState('cagi')
   const [preview, setPreview] = useState(null)
   const [busy, setBusy] = useState('')
-  const [editor, setEditor] = useState(null)         // null | 'new' | room object
+  const [editor, setEditor] = useState('')
+  const [roomToEdit, setRoomToEdit] = useState('')
 
   // default selection: papers not yet seated (or all if none seated); all rooms free for that selection
   useEffect(() => {
@@ -63,6 +64,11 @@ export default function Generate() {
   const seats = selRooms.reduce((a, r) => a + r.seats, 0)
   const allPapers = papers.size === data.papers.length
   const s = data.settings
+  const editRoom = data.rooms.find((room) => room.room_no === roomToEdit)
+  const adding = editor.startsWith('add')
+  const editing = editor.startsWith('edit')
+  const showEditor = editor === 'add-one' || editor === 'add-many' || editor === 'edit-many'
+    || (editor === 'edit-one' && editRoom)
 
   const toggle = (set, setter, key) => {
     const n = new Set(set)
@@ -141,44 +147,68 @@ export default function Generate() {
         {/* ---------------- 2. Rooms ---------------- */}
         <section className="panel">
           <div className="panel-head">
-            <div><h2>2. Rooms</h2>
-              <p>{rooms.size} selected · {thousands(seats)} seats for {thousands(students)} students
-                {seats < students && <span className="bad"> — {thousands(students - seats)} more seats needed</span>}</p></div>
+            <h2>2. Rooms</h2>
             <div className="actions">
-              <button type="button" className="btn sm" onClick={() => setRooms(new Set(data.rooms.filter((r) => !busyRoom[r.room_no]).map((r) => r.room_no)))}>All free rooms</button>
-              <button type="button" className="btn sm" onClick={() => setRooms(new Set())}>Clear</button>
-              <button type="button" className="btn sm primary" onClick={() => setEditor('new')}>Add room</button>
+              <button type="button" className="btn sm primary" aria-expanded={adding} aria-controls={adding ? 'room-management' : undefined}
+                onClick={() => setEditor(adding ? '' : 'add')}>Add room</button>
+              <button type="button" className="btn sm" disabled={!data.rooms.length}
+                aria-expanded={editing} aria-controls={editing ? 'room-management' : undefined}
+                onClick={() => setEditor(editing ? '' : 'edit')}>Edit room</button>
             </div>
           </div>
-          <div className="bar cap" aria-hidden="true"><i style={{ width: `${Math.min(100, seats ? (students / seats) * 100 : 0)}%` }} className={seats < students ? 'over' : ''} /></div>
           {editor && (
-            <div className="panel-body">
-              <RoomEditor room={editor === 'new' ? null : editor} onCancel={() => setEditor(null)}
-                          onSaved={(r) => { setEditor(null); if (r) setRooms((prev) => new Set([...(prev || []), r.room_no])); reload() }} />
+            <div className="panel-body form-stack" id="room-management">
+              <div className="actions">
+                <button type="button" className="btn sm" aria-pressed={editor.endsWith('-one')}
+                  onClick={() => setEditor(adding ? 'add-one' : 'edit-one')}>{adding ? 'Add one room' : 'Edit one room'}</button>
+                <button type="button" className="btn sm" aria-pressed={editor.endsWith('-many')}
+                  onClick={() => setEditor(adding ? 'add-many' : 'edit-many')}>{adding ? 'Add multiple rooms' : 'Edit multiple rooms'}</button>
+              </div>
+              {editor === 'edit-one' && <div className="field">
+                <label htmlFor="room-to-edit">Room to edit</label>
+                <select id="room-to-edit" value={editRoom ? roomToEdit : ''} onChange={(event) => setRoomToEdit(event.target.value)}>
+                  <option value="">Choose a room</option>
+                  {data.rooms.map((room) => <option key={room.room_no} value={room.room_no}>{room.room_no}</option>)}
+                </select>
+              </div>}
+              {showEditor && <RoomEditor key={editor === 'edit-one' ? editRoom.room_no : editor}
+                room={editor === 'edit-one' ? editRoom : null} addMany={editor === 'add-many'}
+                groupRooms={editor === 'edit-many' ? data.rooms : null} onCancel={() => setEditor('')}
+                onSaved={(addedRooms) => {
+                  setEditor('')
+                  if (addedRooms.length) setRooms((previous) => new Set([...previous, ...addedRooms]))
+                  reload()
+                }} />}
             </div>
           )}
-          <div className="room-pick">
-            {data.rooms.map((r) => {
-              const blocked = busyRoom[r.room_no]
-              const on = rooms.has(r.room_no)
-              return (
-                <div key={r.room_no} className={`room-card ${on ? 'on' : ''} ${blocked ? 'blocked' : ''}`}>
-                  <label className="room-card-main">
-                    <input type="checkbox" checked={on} disabled={!!blocked} onChange={() => toggle(rooms, setRooms, r.room_no)} />
-                    <span>
-                      <strong>{r.room_no}</strong> <small className="muted">Block {r.block || '—'} · priority {r.priority}</small><br />
-                      <small>{r.rows} × {r.cols} · {layoutLabel(r.layout, r.cols)} · <b>{r.seats}</b> seats</small>
-                      {blocked && <><br /><small className="bad">Used by another batch: {blocked.join(', ')}</small></>}
-                    </span>
-                  </label>
-                  <div className="room-card-side">
-                    <MiniMap rows={r.rows} cols={r.cols} layout={r.layout} />
-                    <button type="button" className="btn sm" onClick={() => setEditor(r)}>Edit</button>
-                  </div>
-                </div>
-              )
-            })}
-          </div>
+          <details className="seating-room-selection">
+            <summary>
+              Rooms for this seating plan
+              <span>{rooms.size} selected · {thousands(seats)} seats for {thousands(students)} students
+                {seats < students && <span className="bad"> · {thousands(students - seats)} more seats needed</span>}</span>
+            </summary>
+            <div className="filters">
+              <button type="button" className="btn sm" onClick={() => setRooms(new Set(data.rooms
+                .filter((room) => !busyRoom[room.room_no]).map((room) => room.room_no)))}>All free rooms</button>
+              <button type="button" className="btn sm" onClick={() => setRooms(new Set())}>Clear selection</button>
+            </div>
+            <div className="table-wrap">
+              <table className="data">
+                <thead><tr><th scope="col">Use</th><th scope="col">Room</th><th scope="col">Layout</th><th scope="col" className="r">Seats</th></tr></thead>
+                <tbody>
+                  {data.rooms.map((room) => <tr key={room.room_no}>
+                    <td><input type="checkbox" checked={rooms.has(room.room_no)} disabled={!!busyRoom[room.room_no]}
+                      aria-label={`Use room ${room.room_no} for seating`} onChange={() => toggle(rooms, setRooms, room.room_no)} /></td>
+                    <td><strong>{room.room_no}</strong>
+                      {busyRoom[room.room_no] && <><br /><small className="bad">Used by {busyRoom[room.room_no].join(', ')}</small></>}</td>
+                    <td>{room.rows} × {room.cols} · {layoutLabel(room.layout, room.cols)}</td>
+                    <td className="r num">{room.seats}</td>
+                  </tr>)}
+                  {!data.rooms.length && <tr><td colSpan={4}>Add a room to use it for seating.</td></tr>}
+                </tbody>
+              </table>
+            </div>
+          </details>
         </section>
 
         {/* ---------------- 3. Generate ---------------- */}

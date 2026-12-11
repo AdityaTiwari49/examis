@@ -21,6 +21,9 @@ export const Icon = {
   eligibility: (
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><rect x="4" y="3" width="16" height="18" rx="2" /><path d="m8 12 2.5 2.5L16 9" /></svg>
   ),
+  datesheet: (
+    <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><rect x="3.5" y="5" width="17" height="16" rx="2" /><path d="M7.5 3v4m9-4v4M4 10h16m-12 4h3m3 0h2m-8 3.5h3" /></svg>
+  ),
   designer: (
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><rect x="3" y="4" width="18" height="3" rx="1" /><rect x="3" y="11" width="7" height="4" rx="1" /><rect x="14" y="11" width="7" height="4" rx="1" /><rect x="3" y="18" width="7" height="2" rx="1" /><rect x="14" y="18" width="7" height="2" rx="1" /></svg>
   ),
@@ -33,7 +36,7 @@ export function Brand({ sub = 'Examination Cell · GLBITM' }) {
   return (
     <>
       <span className="brand-mark" aria-hidden="true" />
-      <span><span className="brand-name">CEMAS</span><span className="brand-sub">{sub}</span></span>
+      <span><span className="brand-name">ExamEZ</span><span className="brand-sub">{sub}</span></span>
     </>
   )
 }

@@ -168,7 +168,7 @@ def get_meta(key: str, default: str = "") -> str:
 
 
 def upsert(table, rows: Sequence[dict], key_cols: List[str], update_cols: Iterable[str], chunk: int = 1000) -> int:
-    """INSERT … ON DUPLICATE KEY UPDATE (MySQL) / ON CONFLICT DO UPDATE (SQLite). No commit."""
+    """Upsert rows, retaining existing values when update_cols is empty. No commit."""
     if not rows:
         return 0
     update_cols = list(update_cols)
@@ -178,17 +178,18 @@ def upsert(table, rows: Sequence[dict], key_cols: List[str], update_cols: Iterab
         if name == "mysql":
             from sqlalchemy.dialects.mysql import insert as mysql_insert
             stmt = mysql_insert(table).values(part)
-            stmt = stmt.on_duplicate_key_update({c: stmt.inserted[c] for c in update_cols})
+            stmt = stmt.on_duplicate_key_update({c: stmt.inserted[c] for c in update_cols}
+                                                or {key_cols[0]: table.c[key_cols[0]]})
         elif name == "sqlite":
             from sqlalchemy.dialects.sqlite import insert as sqlite_insert
             stmt = sqlite_insert(table).values(part)
-            stmt = stmt.on_conflict_do_update(index_elements=key_cols,
-                                              set_={c: stmt.excluded[c] for c in update_cols})
+            stmt = (stmt.on_conflict_do_update(index_elements=key_cols, set_={c: stmt.excluded[c] for c in update_cols})
+                    if update_cols else stmt.on_conflict_do_nothing(index_elements=key_cols))
         elif name == "postgresql":
             from sqlalchemy.dialects.postgresql import insert as pg_insert
             stmt = pg_insert(table).values(part)
-            stmt = stmt.on_conflict_do_update(index_elements=key_cols,
-                                              set_={c: stmt.excluded[c] for c in update_cols})
+            stmt = (stmt.on_conflict_do_update(index_elements=key_cols, set_={c: stmt.excluded[c] for c in update_cols})
+                    if update_cols else stmt.on_conflict_do_nothing(index_elements=key_cols))
         else:
             raise RuntimeError(f"Upsert not implemented for database dialect '{name}'")
         db.session.execute(stmt)

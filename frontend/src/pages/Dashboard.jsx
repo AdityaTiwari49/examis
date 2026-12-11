@@ -27,7 +27,7 @@ export default function Dashboard() {
 
   return (
     <>
-      <div className="page-head">
+      <div className="page-head dashboard-head">
         <div>
           <h1>Examination sessions</h1>
           <p>Each date and shift becomes one seating plan. Generate with the proposed CAGI strategy, or a baseline to compare.</p>
@@ -93,10 +93,10 @@ export default function Dashboard() {
               <Empty title="No examination schedule yet"
                      actions={<>
                        <button className="btn primary" onClick={() => navigate('/upload')}>Go to upload</button>
-                       <button className="btn" onClick={loadSample} disabled={loadingSample}>
+                       <button className="btn dashboard-secondary" onClick={loadSample} disabled={loadingSample}>
                          {loadingSample ? 'Loading…' : 'Load sample data'}</button>
                      </>}>
-                Upload students, the schedule and rooms — or load the sample dataset to try CEMAS straight away.
+                Upload students, the schedule and rooms — or load the sample dataset to try ExamEZ straight away.
               </Empty>
             )}
           </section>

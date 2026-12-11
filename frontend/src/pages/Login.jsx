@@ -44,7 +44,7 @@ export default function Login() {
         <div>
           <Link className="brand" to="/lookup"><Brand sub="G.L. Bajaj Institute of Technology & Management" /></Link>
           <h1>Every candidate, one seat, no same-paper neighbours.</h1>
-          <p>Upload students, the date sheet and rooms. CEMAS builds the candidate list for each shift, seats them
+          <p>Upload students, the date sheet and rooms. ExamEZ builds the candidate list for each shift, seats them
             with the CAGI algorithm and prints the charts, attendance sheets and notices.</p>
         </div>
         <div className="hall" aria-hidden="true"><span className="desk-bar" />{seats}</div>

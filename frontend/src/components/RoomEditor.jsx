@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { api } from '../api.js'
 import { useFlash } from '../context.jsx'
+import { layoutLabel } from '../format.js'
 import { MiniMap } from './ui.jsx'
 
 const PRESETS = ['2-2-2', '2-3-2', '3-3', '3-2-3', '3-3-3', '2-2-2-2']
@@ -12,13 +13,12 @@ export const benchWidths = (text) => {
 }
 
 /**
- * Create or edit an examination room (single seats or benches with aisles) — the room-design part of
- * the former Room Designer page, now used directly on the generation page. Saves through
- * /api/designer/save-room and calls onSaved(room).
+ * Create or edit one room, or apply a shared layout to existing rooms.
  */
-export default function RoomEditor({ room = null, onSaved, onCancel }) {
+export default function RoomEditor({ room = null, groupRooms = null, addMany = false, onSaved, onCancel }) {
   const { flash } = useFlash()
   const editing = !!room
+  const bulk = groupRooms !== null
   const [roomNo, setRoomNo] = useState(room?.room_no || '')
   const [block, setBlock] = useState(room?.block || '')
   const [priority, setPriority] = useState(room?.priority ?? 1)
@@ -28,22 +28,58 @@ export default function RoomEditor({ room = null, onSaved, onCancel }) {
   const [layout, setLayout] = useState(room?.layout || '2-3-2')
   const [aisleAdjacent, setAisleAdjacent] = useState(room ? room.aisle_adjacent : false)
   const [busy, setBusy] = useState(false)
+  const [targets, setTargets] = useState(new Set())
+  const layoutGroups = new Map()
+  for (const entry of groupRooms || []) {
+    const key = JSON.stringify([entry.rows, entry.cols, entry.layout || '', !!entry.layout && entry.aisle_adjacent])
+    if (!layoutGroups.has(key)) layoutGroups.set(key, [])
+    layoutGroups.get(key).push(entry)
+  }
 
   const bench = style === 'benches' ? benchWidths(layout) : null
   const seatCols = bench ? bench.reduce((a, b) => a + b, 0) : Number(cols) || 0
   const layoutText = bench ? bench.join('-') : ''
-  const shapeOk = (style === 'single' || !!bench) && rows >= 1 && rows <= 40 && seatCols >= 1 && seatCols <= 40
+  const shapeOk = (style === 'single' || !!bench) && Number.isInteger(Number(rows)) && Number.isInteger(seatCols)
+    && rows >= 1 && rows <= 40 && seatCols >= 1 && seatCols <= 40 && layoutText.length <= 64
+  const targetCount = groupRooms?.filter((entry) => targets.has(entry.room_no)).length ?? 0
+  const newNumbers = addMany ? roomNo.split(/[,\n]+/).map((value) => value.trim()).filter(Boolean) : [roomNo.trim()]
+
+  function selectLayoutGroup(key) {
+    if (key === 'all') {
+      setTargets(new Set(groupRooms.map((entry) => entry.room_no)))
+      return
+    }
+    const entries = layoutGroups.get(key)
+    if (!entries) return
+    setTargets(new Set(entries.map((entry) => entry.room_no)))
+    const [sample] = entries
+    setRows(sample.rows)
+    setCols(sample.cols)
+    setStyle(sample.layout ? 'benches' : 'single')
+    setLayout(sample.layout || '2-3-2')
+    setAisleAdjacent(sample.aisle_adjacent)
+  }
 
   const save = async (e) => {
     e.preventDefault()
     setBusy(true)
     try {
-      const res = await api.post('/api/designer/save-room', {
-        room_no: roomNo, block, priority: Number(priority) || 1, rows: Number(rows), cols: seatCols,
+      const shape = {
+        rows: Number(rows), cols: seatCols,
         layout: layoutText, aisle_adjacent: style === 'single' ? true : aisleAdjacent,
-      })
+      }
+      let res
+      if (bulk) {
+        res = await api.post('/api/designer/apply-layout', {
+          ...shape, room_nos: groupRooms.filter((entry) => targets.has(entry.room_no)).map((entry) => entry.room_no),
+        })
+      } else if (editing) {
+        res = await api.post('/api/designer/save-room', { ...shape, room_no: roomNo, block, priority: Number(priority) || 1 })
+      } else {
+        res = await api.post('/api/designer/create-rooms', { ...shape, room_nos: newNumbers, block, priority: Number(priority) || 1 })
+      }
       flash(res.message, 'success')
-      onSaved?.(res.room)
+      onSaved?.(res.room_nos || [])
     } catch (err) {
       flash(err.message, 'error')
     } finally {
@@ -54,20 +90,59 @@ export default function RoomEditor({ room = null, onSaved, onCancel }) {
   return (
     <form className="panel room-editor" onSubmit={save}>
       <div className="panel-head">
-        <div><h2>{editing ? `Edit room ${room.room_no}` : 'Add a room'}</h2>
-          <p>{editing ? 'Changes apply to every plan generated from now on.' : 'The new room becomes available for seating straight away.'}</p></div>
-        {onCancel && <button type="button" className="btn sm" onClick={onCancel}>Close</button>}
+        <div><h2>{bulk ? 'Edit multiple rooms' : editing ? `Edit room ${room.room_no}` : addMany ? 'Add multiple rooms' : 'Add one room'}</h2>
+          <p>{bulk ? 'Choose the rooms that should share one layout. Changes apply to future seating plans.'
+            : editing ? 'Changes apply to every plan generated from now on.'
+            : addMany ? 'All new rooms will share the layout, block, and priority below.' : 'The new room becomes available for seating straight away.'}</p></div>
+        {onCancel && <button type="button" className="btn sm" disabled={busy} onClick={onCancel}>Close</button>}
       </div>
       <div className="panel-body form-stack">
-        <div className="field-row three">
-          <div className="field"><label htmlFor="re-no">Room number</label>
-            <input id="re-no" type="text" required value={roomNo} disabled={editing} placeholder="e.g. C-SH4"
-                   onChange={(e) => setRoomNo(e.target.value.toUpperCase())} /></div>
+        {bulk ? <>
+          <div className="field">
+            <label htmlFor="re-group">Select rooms by current layout</label>
+            <select id="re-group" value="" onChange={(event) => selectLayoutGroup(event.target.value)}>
+              <option value="">Choose a group or pick rooms below</option>
+              <option value="all">Select all rooms ({groupRooms.length})</option>
+              {[...layoutGroups].map(([key, entries]) => {
+                const sample = entries[0]
+                const aisle = sample.layout ? (sample.aisle_adjacent ? ' · adjacent across aisles' : ' · aisles separate seats') : ''
+                return <option key={key} value={key}>
+                  {sample.rows} × {sample.cols} · {layoutLabel(sample.layout, sample.cols)}{aisle} · {entries.length} {entries.length === 1 ? 'room' : 'rooms'}
+                </option>
+              })}
+            </select>
+          </div>
+          <fieldset className="bulk-room-targets">
+            <legend>Rooms to format ({targetCount} selected)</legend>
+            <div className="bulk-room-list">
+              {groupRooms.map((entry) => <label className="check" key={entry.room_no}>
+                <input type="checkbox" checked={targets.has(entry.room_no)} onChange={(event) => {
+                  const checked = event.target.checked
+                  setTargets((previous) => {
+                    const next = new Set(previous)
+                    if (checked) next.add(entry.room_no)
+                    else next.delete(entry.room_no)
+                    return next
+                  })
+                }} />
+                {entry.room_no}
+              </label>)}
+            </div>
+          </fieldset>
+        </> : <div className="field-row three">
+          <div className="field"><label htmlFor="re-no">{addMany ? 'Room numbers' : 'Room number'}</label>
+            {addMany
+              ? <textarea id="re-no" rows={3} required value={roomNo} placeholder="A-105, A-106, A-107"
+                  aria-describedby="re-no-help" onChange={(e) => setRoomNo(e.target.value.toUpperCase())} />
+              : <input id="re-no" type="text" required value={roomNo} disabled={editing} placeholder="e.g. C-SH4" maxLength={32}
+                  onChange={(e) => setRoomNo(e.target.value.toUpperCase())} />}
+            {addMany && <small className="muted" id="re-no-help">Separate room numbers with commas or new lines.</small>}
+          </div>
           <div className="field"><label htmlFor="re-block">Block</label>
-            <input id="re-block" type="text" value={block} onChange={(e) => setBlock(e.target.value.toUpperCase())} /></div>
+            <input id="re-block" type="text" maxLength={16} value={block} onChange={(e) => setBlock(e.target.value.toUpperCase())} /></div>
           <div className="field"><label htmlFor="re-pr">Priority</label>
             <input id="re-pr" type="number" min="1" value={priority} onChange={(e) => setPriority(e.target.value)} /></div>
-        </div>
+        </div>}
         <div className="field-row">
           <div className="field"><label htmlFor="re-rows">Rows (front to back)</label>
             <input id="re-rows" type="number" min="1" max="40" value={rows} onChange={(e) => setRows(e.target.value)} /></div>
@@ -101,6 +176,7 @@ export default function RoomEditor({ room = null, onSaved, onCancel }) {
                 ))}
               </div>
               {!bench && <small className="bad">Write bench sizes separated by dashes, e.g. 2-3-2 for a 2-seater, a 3-seater and a 2-seater.</small>}
+              {layoutText.length > 64 && <small className="bad">The bench layout must fit in 64 characters.</small>}
             </div>
             <label className="check">
               <input type="checkbox" checked={aisleAdjacent} onChange={(e) => setAisleAdjacent(e.target.checked)} />
@@ -116,8 +192,8 @@ export default function RoomEditor({ room = null, onSaved, onCancel }) {
               <span className="muted">{rows} rows × {seatCols} seats{bench ? `, benches ${layoutText}` : ''}</span></p>
           </div>
         )}
-        <div><button className="btn primary" type="submit" disabled={busy || !shapeOk || !roomNo.trim()}>
-          {busy ? 'Saving…' : editing ? 'Save room' : 'Add room'}</button></div>
+        <div><button className="btn primary" type="submit" disabled={busy || !shapeOk || (bulk ? !targetCount : !newNumbers[0])}>
+          {busy ? 'Saving…' : bulk ? 'Apply layout' : editing ? 'Save room' : addMany ? 'Add rooms' : 'Add room'}</button></div>
       </div>
     </form>
   )

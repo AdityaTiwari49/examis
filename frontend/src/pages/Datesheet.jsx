@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api } from '../api.js'
 import { Empty, ErrorPanel, Loading } from '../components/ui.jsx'
@@ -8,24 +8,141 @@ const FILTERS = [['branch', 'Branch'], ['semester', 'Semester'], ['exam_date', '
 const SEMESTERS = Array.from({ length: 10 }, (_, index) => index + 1)
 const CUSTOM = '__custom__'
 const paperOption = ({ subject_code, subject_name }) => JSON.stringify([subject_code, subject_name])
+const customPaperOption = ({ branch, semester, subject_code, subject_name }) =>
+  ({ field: 'paper', branch, semester, subject_code, subject_name })
+const optionKey = (option) => option.field === 'paper'
+  ? JSON.stringify(['paper', option.branch, option.semester, option.subject_code, option.subject_name])
+  : JSON.stringify([option.field, option.value])
 
-function DraftChoice({ id, label, value, options, maxLength, onChange, onSave }) {
+function DraftSelect({ id, label, value, options, onChange, customLabel, placeholder, onRemoveOptions }) {
+  const [open, setOpen] = useState(false)
+  const [search, setSearch] = useState('')
+  const [invalid, setInvalid] = useState(false)
+  const [removing, setRemoving] = useState(false)
+  const picker = useRef(null)
+  const trigger = useRef(null)
+  const searchBox = useRef(null)
+  const terms = search.trim().toLowerCase().split(/\s+/)
+  const matches = options.filter(([, text]) => terms.every((term) => text.toLowerCase().includes(term)))
+  const selected = value === CUSTOM ? customLabel : options.find(([key]) => key === String(value))?.[1]
+  const showInvalid = invalid && !value
+
+  useEffect(() => {
+    if (!open) return
+    searchBox.current.focus()
+    const closeOutside = (event) => {
+      if (!picker.current?.contains(event.target)) setOpen(false)
+    }
+    document.addEventListener('pointerdown', closeOutside)
+    return () => document.removeEventListener('pointerdown', closeOutside)
+  }, [open])
+
+  function toggle() {
+    setSearch('')
+    setOpen(!open)
+  }
+
+  function choose(next) {
+    onChange(next)
+    setInvalid(false)
+    setOpen(false)
+    trigger.current.focus()
+  }
+
+  function handleKeys(event) {
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      setOpen(false)
+      trigger.current.focus()
+    }
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault()
+      if (!open) {
+        toggle()
+        return
+      }
+      const buttons = [...picker.current.querySelectorAll('.draft-select-option')]
+      const items = [searchBox.current, ...buttons]
+      const current = items.indexOf(event.target)
+      const step = event.key === 'ArrowDown' ? 1 : -1
+      items[(current + step + items.length) % items.length].focus()
+    }
+  }
+
+  return <>
+    <label id={`${id}-label`} htmlFor={id}>{label}</label>
+    <div className="draft-select" ref={picker} onKeyDown={handleKeys}
+      onBlur={(event) => {
+        if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setOpen(false)
+      }}>
+      <button id={id} ref={trigger} type="button" className="draft-select-trigger" onClick={toggle}
+        aria-expanded={open} aria-controls={open ? `${id}-options` : undefined}
+        aria-labelledby={`${id}-label ${id}-value`}
+        aria-invalid={showInvalid || undefined} aria-describedby={showInvalid ? `${id}-error` : undefined}>
+        <span id={`${id}-value`}>{selected || placeholder || `Select ${label.toLowerCase()}`}</span>
+      </button>
+      <select className="sr-only" aria-hidden="true" tabIndex={-1} required value={value ? 'selected' : ''}
+        onChange={() => {}} onInvalid={(event) => {
+          event.preventDefault()
+          setInvalid(true)
+          if (event.target.form?.querySelector(':is(input, select, textarea):invalid') === event.target) trigger.current.focus()
+        }}>
+        <option value="">No selection</option>
+        <option value="selected">Selected</option>
+      </select>
+      {open && <div className="draft-select-menu" id={`${id}-options`}>
+        <input ref={searchBox} type="search" aria-label={`Search ${label.toLowerCase()} options`}
+          placeholder={label === 'Subject paper' ? 'Search by paper code or name' : `Search ${label.toLowerCase()}`}
+          value={search} onChange={(event) => setSearch(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') {
+              event.preventDefault()
+              if (matches.length === 1) choose(matches[0][0])
+            }
+          }} />
+        <div className="draft-select-list" role="group" aria-label={`${label} options`}>
+          {matches.map(([key, text, removable]) => (
+            <div className="draft-select-option-row" key={key}>
+              <button type="button" className="draft-select-option"
+                aria-pressed={key === String(value)} onClick={() => choose(key)}>{text}</button>
+              {!!removable?.length && <button type="button" className="draft-select-remove"
+                aria-label={`Remove custom option ${text}`} title="Remove custom option" aria-disabled={removing}
+                onClick={async () => {
+                  if (removing) return
+                  setRemoving(true)
+                  searchBox.current?.focus()
+                  try {
+                    await onRemoveOptions(removable)
+                  } finally {
+                    setRemoving(false)
+                  }
+                }}>×</button>}
+            </div>
+          ))}
+          {!matches.length && <p className="muted">{search.trim() ? 'No matching options' : 'No options available'}</p>}
+          {customLabel && <button type="button" className="draft-select-option"
+            aria-pressed={value === CUSTOM} onClick={() => choose(CUSTOM)}>{customLabel}</button>}
+          {value && !search.trim() && <button type="button" className="draft-select-option"
+            onClick={() => choose('')}>Clear selection</button>}
+        </div>
+      </div>}
+    </div>
+    {showInvalid && <small id={`${id}-error`} className="bad">Select {label.toLowerCase()}.</small>}
+  </>
+}
+
+function DraftChoice({ id, label, value, options, maxLength, onChange, onSave, onRemoveOptions }) {
   const [custom, setCustom] = useState(false)
-  const showCustom = custom || (Boolean(value) && !options.includes(value))
+  const showCustom = custom || (Boolean(value) && !options.some(([key]) => key === value))
 
   return (
     <div className="field">
-      <label htmlFor={id}>{label}</label>
-      <select id={id} value={showCustom ? CUSTOM : value} required
-        onChange={(event) => {
-          const next = event.target.value
+      <DraftSelect id={id} label={label} value={showCustom ? CUSTOM : value}
+        options={options} customLabel={`Enter a custom ${label.toLowerCase()}`} onRemoveOptions={onRemoveOptions}
+        onChange={(next) => {
           setCustom(next === CUSTOM)
           if (next !== CUSTOM) onChange(next)
-        }}>
-        <option value="">Select {label.toLowerCase()}</option>
-        {options.map((option) => <option key={option}>{option}</option>)}
-        <option value={CUSTOM}>Enter a custom {label.toLowerCase()}</option>
-      </select>
+        }} />
       {showCustom && <>
         <input type="text" aria-label={`Custom ${label.toLowerCase()}`} value={value}
           maxLength={maxLength} required onChange={(event) => onChange(event.target.value)} />
@@ -40,14 +157,20 @@ function DraftChoice({ id, label, value, options, maxLength, onChange, onSave })
   )
 }
 
-function DraftPaper({ paper, index, catalog, branches, shifts, onChange, onRemove, onSave }) {
+function DraftPaper({ paper, index, catalog, branches, shifts, onChange, onRemove, onSave, onRemoveOptions }) {
   const [customPaper, setCustomPaper] = useState(false)
   const id = `draft-${paper.key}`
-  const matching = catalog.filter((entry) => (!paper.branch || entry.branch === paper.branch)
+  const matching = catalog.filter((entry) => (!paper.branch || entry.branch.toLowerCase() === paper.branch.trim().toLowerCase())
     && (!paper.semester || entry.semester === Number(paper.semester)))
-  const options = [...new Map(matching.map((entry) => [paperOption(entry), entry]))]
-    .sort(([, a], [, b]) => a.subject_code.localeCompare(b.subject_code, undefined, { numeric: true })
-      || a.subject_name.localeCompare(b.subject_name))
+  const scheduled = new Set(matching.filter((entry) => entry.scheduled).map((entry) => paperOption(entry).toLowerCase()))
+  const grouped = new Map()
+  for (const entry of matching) {
+    const key = paperOption(entry)
+    if (!grouped.has(key)) grouped.set(key, [`${entry.subject_code} · ${entry.subject_name}`, []])
+    if (!scheduled.has(key.toLowerCase())) grouped.get(key)[1].push(customPaperOption(entry))
+  }
+  const options = [...grouped].map(([key, [text, removable]]) => [key, text, removable])
+    .sort(([, a], [, b]) => a.localeCompare(b, undefined, { numeric: true }))
   const current = paperOption(paper)
   const hasCurrent = Boolean(paper.subject_code || paper.subject_name)
   const showCustom = customPaper || (hasCurrent && !options.some(([value]) => value === current))
@@ -62,32 +185,27 @@ function DraftPaper({ paper, index, catalog, branches, shifts, onChange, onRemov
             onChange={(event) => onChange({ exam_date: event.target.value })} />
         </div>
         <DraftChoice id={`${id}-shift`} label="Shift" value={paper.shift} options={shifts}
-          maxLength={16} onChange={(shift) => onChange({ shift })} onSave={(value) => onSave({ field: 'shift', value })} />
+          maxLength={16} onChange={(shift) => onChange({ shift })} onSave={(value) => onSave({ field: 'shift', value })}
+          onRemoveOptions={onRemoveOptions} />
         <DraftChoice id={`${id}-branch`} label="Branch" value={paper.branch} options={branches}
           maxLength={32} onChange={(branch) => onChange({ branch })}
-          onSave={(value) => onSave({ field: 'branch', value })} />
+          onSave={(value) => onSave({ field: 'branch', value })} onRemoveOptions={onRemoveOptions} />
         <div className="field">
-          <label htmlFor={`${id}-semester`}>Semester</label>
-          <select id={`${id}-semester`} value={paper.semester} required
-            onChange={(event) => onChange({ semester: event.target.value })}>
-            <option value="">Select semester</option>
-            {SEMESTERS.map((semester) => <option key={semester} value={semester}>{semester}</option>)}
-          </select>
+          <DraftSelect id={`${id}-semester`} label="Semester" value={paper.semester}
+            options={SEMESTERS.map((semester) => [String(semester), String(semester)])}
+            onChange={(semester) => onChange({ semester })} />
         </div>
         <div className="field datesheet-subject">
-          <label htmlFor={`${id}-paper`}>Subject paper</label>
-          <select id={`${id}-paper`} value={showCustom ? CUSTOM : hasCurrent ? current : ''} required
-            onChange={(event) => {
-              const value = event.target.value
+          <DraftSelect id={`${id}-paper`} label="Subject paper" value={showCustom ? CUSTOM : hasCurrent ? current : ''}
+            placeholder={options.length ? 'Select a paper' : 'No scheduled papers for this class'}
+            options={options} onRemoveOptions={onRemoveOptions}
+            customLabel="Enter a custom paper"
+            onChange={(value) => {
               setCustomPaper(value === CUSTOM)
               if (value === CUSTOM) return
               const [subject_code, subject_name] = value ? JSON.parse(value) : ['', '']
               onChange({ subject_code, subject_name })
-            }}>
-            <option value="">{options.length ? 'Select a paper' : 'No scheduled papers for this class'}</option>
-            {options.map(([value, entry]) => <option key={value} value={value}>{entry.subject_code} · {entry.subject_name}</option>)}
-            <option value={CUSTOM}>Enter a custom paper</option>
-          </select>
+            }} />
         </div>
         {showCustom && <>
           <div className="field">
@@ -120,7 +238,7 @@ function DraftPaper({ paper, index, catalog, branches, shifts, onChange, onRemov
 export default function Datesheet() {
   const { data, error, loading, reload } = useApi('/api/datesheet')
   const { flash } = useFlash()
-  const [savedOptions, setSavedOptions] = useState(null)
+  const [savedCatalog, setSavedCatalog] = useState(null)
   const [examType, setExamType] = useState('')
   const [filters, setFilters] = useState({})
   const [selected, setSelected] = useState(new Set())
@@ -134,19 +252,29 @@ export default function Datesheet() {
   if (loading && !data) return <Loading />
 
   const papers = data.papers
-  const options = savedOptions || data.options || []
+  const catalog = savedCatalog || data
+  const activeOptions = catalog.options || []
+  const removed = new Set((catalog.removed_options || []).map(optionKey))
   const draftRows = (draft || []).map((row) => ({
     ...row, branch: row.branch.trim(), shift: row.shift.trim(), semester: Number(row.semester),
     subject_code: row.subject_code.trim(), subject_name: row.subject_name.trim(),
   }))
-  const draftCatalog = [...papers, ...options.filter(({ field }) => field === 'paper'),
-    ...draftRows.filter((row) => row.branch && row.semester && row.subject_code && row.subject_name)]
-  const draftBranches = [...new Set([...draftCatalog.map(({ branch }) => branch),
-    ...draftRows.map(({ branch }) => branch).filter(Boolean),
-    ...options.filter(({ field }) => field === 'branch').map(({ value }) => value)])].sort()
-  const draftShifts = [...new Set(['Morning', 'Evening', ...papers.map(({ shift }) => shift),
-    ...draftRows.map(({ shift }) => shift).filter(Boolean),
-    ...options.filter(({ field }) => field === 'shift').map(({ value }) => value)])]
+  const customPapers = [...activeOptions.filter(({ field }) => field === 'paper'),
+    ...draftRows.filter((row) => row.branch && row.semester && row.subject_code && row.subject_name).map(customPaperOption)]
+  const draftCatalog = [...papers.map((paper) => ({ ...paper, scheduled: true })),
+    ...new Map(customPapers.filter((paper) => !removed.has(optionKey(paper))).map((paper) => [optionKey(paper), paper])).values()]
+  function draftChoices(field, defaults, customValues) {
+    const protectedValues = new Set(defaults.map((value) => value.toLowerCase()))
+    return [...new Set([...defaults, ...customValues, ...activeOptions
+      .filter((option) => option.field === field).map(({ value }) => value)])].filter(Boolean)
+      .filter((value) => protectedValues.has(value.toLowerCase()) || !removed.has(optionKey({ field, value })))
+      .map((value) => [value, value, protectedValues.has(value.toLowerCase()) ? [] : [{ field, value }]])
+  }
+  const draftBranches = draftChoices('branch', papers.map(({ branch }) => branch),
+    [...draftCatalog.map(({ branch }) => branch), ...draftRows.map(({ branch }) => branch)])
+    .sort(([a], [b]) => a.localeCompare(b))
+  const draftShifts = draftChoices('shift', ['Morning', 'Evening', ...papers.map(({ shift }) => shift)],
+    draftRows.map(({ shift }) => shift))
   const visible = papers.filter((paper) => FILTERS.every(([key]) =>
     !filters[key]?.length || filters[key].includes(String(paper[key]))))
   const chosen = papers.filter((paper) => selected.has(paper.id))
@@ -183,12 +311,22 @@ export default function Datesheet() {
   async function saveOption(option) {
     try {
       const response = await api.post('/api/datesheet/options', option)
-      setSavedOptions(response.options)
+      setSavedCatalog(response)
       flash('Saved to the datesheet dropdown.', 'success')
       return true
     } catch (problem) {
       flash(problem.message, 'error')
       return false
+    }
+  }
+
+  async function removeOptions(entries) {
+    try {
+      const response = await api.post('/api/datesheet/options/remove', { options: entries })
+      setSavedCatalog(response)
+      flash('Removed custom option from the dropdown.', 'success')
+    } catch (problem) {
+      flash(problem.message, 'error')
     }
   }
 
@@ -226,7 +364,7 @@ export default function Datesheet() {
       link.click()
       setTimeout(() => URL.revokeObjectURL(url), 1000)
       if (editing) {
-        setSavedOptions(null)
+        setSavedCatalog(null)
         reload()
       }
     } catch (problem) {
@@ -260,6 +398,13 @@ export default function Datesheet() {
         </div>
       </div>
       <form className="panel" onSubmit={submitDraft}>
+          {editing && <div className="panel-head">
+            <div><h2>Datesheet draft</h2><p>Saving adds papers and updates matching date, shift, branch and semester entries.</p></div>
+            <div className="actions">
+              {downloadButtons}
+              <button className="btn" type="submit" value="schedule" disabled={!draft.length || saving}>Save to schedule</button>
+            </div>
+          </div>}
           <div className="filters">
             <div className="field"><label htmlFor="datesheet-type">Exam type</label>
               <select id="datesheet-type" value={examType} onChange={(event) => setExamType(event.target.value)}>
@@ -274,17 +419,11 @@ export default function Datesheet() {
             </div>)}
           </div>
           {editing ? <>
-            <div className="panel-head">
-              <div><h2>Datesheet draft</h2><p>Saving adds papers and updates matching date, shift, branch and semester entries.</p></div>
-              <div className="actions">
-                {downloadButtons}
-                <button className="btn" type="submit" value="schedule" disabled={!draft.length || saving}>Save to schedule</button>
-              </div>
-            </div>
             {!draft.length && <Empty>Add a paper to start this datesheet.</Empty>}
             <div className="stack datesheet-draft">
               {draft.map((paper, index) => (
                 <DraftPaper key={paper.key} paper={paper} index={index} catalog={draftCatalog} onSave={saveOption}
+                  onRemoveOptions={removeOptions}
                   branches={draftBranches} shifts={draftShifts} onChange={(changes) => editPaper(paper.key, changes)}
                   onRemove={() => setDraft((rows) => rows.filter(({ key }) => key !== paper.key))} />
               ))}

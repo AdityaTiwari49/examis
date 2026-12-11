@@ -1,5 +1,7 @@
+import { useState } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth, useFlash } from '../context.jsx'
+import { setTheme } from '../theme.js'
 import { Brand, Flashes, Icon } from './ui.jsx'
 
 /** Signed-in shell: sidebar + content. Public pages use PublicShell instead. */
@@ -7,6 +9,12 @@ export function AppShell({ children }) {
   const { user, logout } = useAuth()
   const { flash } = useFlash()
   const navigate = useNavigate()
+  const [dark, setDark] = useState(() => document.documentElement.dataset.theme === 'dark')
+
+  const toggleTheme = () => {
+    setTheme(dark ? 'light' : 'dark')
+    setDark(!dark)
+  }
 
   const signOut = async () => {
     await logout()
@@ -25,13 +33,16 @@ export function AppShell({ children }) {
           <NavLink to="/upload">{Icon.upload}Upload data</NavLink>
           <NavLink to="/records">{Icon.records}Records</NavLink>
           <NavLink to="/eligibility">{Icon.eligibility}Eligibility</NavLink>
-          <NavLink to="/datesheet">Datesheet</NavLink>
+          <NavLink to="/datesheet">{Icon.datesheet}Datesheet</NavLink>
           <span className="nav-sep">For students</span>
           <NavLink to="/lookup">{Icon.search}Seat lookup</NavLink>
         </nav>
         <div className="sidebar-foot">
-          Signed in as <strong style={{ color: '#fff' }}>{user}</strong>
-          <div style={{ marginTop: 6 }}><button className="linklike" type="button" onClick={signOut}>Sign out</button></div>
+          <div>Signed in as <strong>{user}</strong></div>
+          <button className="linklike" type="button" onClick={signOut}>Sign out</button>
+          <button className="theme-toggle" type="button" role="switch" aria-checked={dark} onClick={toggleTheme}>
+            Dark mode <span className="theme-toggle-track" aria-hidden="true" />
+          </button>
         </div>
       </aside>
       <main className="main"><div className="wrap">

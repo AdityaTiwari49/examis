@@ -3,8 +3,6 @@ reports.py — printable documents for CEMAS.
 
     seating_chart_pdf()   landscape A4, one page per room: seat grid coloured by paper,
                           FRONT — INVIGILATOR DESK marker, paper legend with counts
-    attendance_pdf()      portrait A4 per room: seat order list with answer-book and
-                          signature columns, present/absent summary, two invigilator sign-offs
     notice_board_pdf()    roll-number ranges per room and paper for the notice board
     master_workbook()     Excel: "All Allocations" sheet + one sheet per room
 
@@ -30,7 +28,7 @@ from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
 from reportlab.pdfgen import canvas as pdfcanvas
-from reportlab.platypus import (KeepTogether, PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table,
+from reportlab.platypus import (PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table,
                                 TableStyle)
 
 INSTITUTE = "G.L. Bajaj Institute of Technology & Management, Greater Noida"
@@ -405,7 +403,7 @@ def _door_plan_footer(room, class_counts, class_code, year_counts, cmap, avail_w
 
 
 # --------------------------------------------------------------------------- #
-# 2. Attendance sheet (platypus, flows over pages for large halls)
+# Shared PDF styles
 # --------------------------------------------------------------------------- #
 def _styles():
     ss = getSampleStyleSheet()
@@ -453,81 +451,6 @@ def _page_decor(heading: str):
 
 _GRID = colors.HexColor("#B8C0CC")
 _HEAD_BG = colors.HexColor("#14213D")
-
-
-def attendance_pdf(payload: dict, room_nos: List[str] | None = None) -> bytes:
-    buf = io.BytesIO()
-    st = _styles()
-    doc = _doc(buf, f"Attendance {payload['exam_date']} {payload['shift']}")
-    rooms = [r for r in payload["rooms"] if not room_nos or r["room_no"] in room_nos]
-    story = []
-    for idx, room in enumerate(rooms):
-        if idx:
-            story.append(PageBreak())
-        story.append(Paragraph(f"Invigilator Attendance Sheet — Room {escape(room['room_no'])}", st["h2"]))
-        meta = (f"<b>Date:</b> {pretty_date(payload['exam_date'])} &nbsp;&nbsp; <b>Shift:</b> {payload['shift']}"
-                f" &nbsp;&nbsp; <b>Block:</b> {escape(room['block'] or '—')} &nbsp;&nbsp; <b>Candidates allotted:</b> "
-                f"{len(room['seats'])} &nbsp;&nbsp; <b>Papers:</b> "
-                + ", ".join(f"{escape(p['code'])} — {year_label(p['semester'])} ({p['count']})" for p in room["papers"]))
-        story.append(Paragraph(meta, st["body"]))
-        story.append(Spacer(1, 6))
-        head = ["S.No", "Seat", "Roll No", "Student Name", "Class / Year", "Paper", "Book No.", "Signature"]
-        data = [head]
-        for n, a in enumerate(room["ordered"], 1):
-            group = " / ".join(filter(None, [a["branch"], a["section"]]))
-            data.append([str(n), a["seat_label"], Paragraph(escape(a["roll_no"]), st["cell"]),
-                         Paragraph(escape(a["name"]), st["cell"]),
-                         Paragraph(f"{escape(group)}<br/>{year_label(a['semester'])}", st["cell"]),
-                         Paragraph(escape(a["subject_code"]), st["cell"]), "", ""])
-        widths = [10 * mm, 11 * mm, 28 * mm, 39 * mm, 23 * mm, 19 * mm, 22 * mm, 25 * mm]
-        t = Table(data, colWidths=widths, repeatRows=1, minRowHeights=[16] + [23] * (len(data) - 1))
-        t.setStyle(TableStyle([
-            ("BACKGROUND", (0, 0), (-1, 0), _HEAD_BG),
-            ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
-            ("FONT", (0, 0), (-1, 0), "Helvetica-Bold", 8),
-            ("FONT", (0, 1), (-1, -1), "Helvetica", 8),
-            ("FONT", (2, 1), (2, -1), "Helvetica-Bold", 8),
-            ("GRID", (0, 0), (-1, -1), 0.5, _GRID),
-            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-            ("ALIGN", (0, 0), (1, -1), "CENTER"),
-            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F5F7FA")]),
-        ]))
-        story.append(t)
-        story.append(Spacer(1, 10))
-        summary = Table([
-            ["Total allotted", str(len(room["seats"])), "Present", "", "Absent", ""],
-            ["Roll numbers of absentees", "", "", "", "", ""],
-        ], colWidths=[34 * mm, 18 * mm, 22 * mm, 34 * mm, 22 * mm, 52 * mm], rowHeights=[20, 30])
-        summary.setStyle(TableStyle([
-            ("GRID", (0, 0), (-1, -1), 0.6, _GRID),
-            ("SPAN", (1, 1), (-1, 1)),
-            ("FONT", (0, 0), (-1, -1), "Helvetica", 8.5),
-            ("FONT", (0, 0), (0, -1), "Helvetica-Bold", 8.5),
-            ("FONT", (2, 0), (2, 0), "Helvetica-Bold", 8.5),
-            ("FONT", (4, 0), (4, 0), "Helvetica-Bold", 8.5),
-            ("BACKGROUND", (0, 0), (0, -1), colors.HexColor("#EEF1F6")),
-            ("BACKGROUND", (2, 0), (2, 0), colors.HexColor("#EEF1F6")),
-            ("BACKGROUND", (4, 0), (4, 0), colors.HexColor("#EEF1F6")),
-            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-        ]))
-        sign = Table([
-            ["Invigilator 1", "", "Invigilator 2", ""],
-            ["Name:", "", "Name:", ""],
-            ["Signature:", "", "Signature:", ""],
-        ], colWidths=[22 * mm, 68 * mm, 22 * mm, 70 * mm], rowHeights=[16, 22, 22])
-        sign.setStyle(TableStyle([
-            ("FONT", (0, 0), (-1, -1), "Helvetica", 8.5),
-            ("FONT", (0, 0), (-1, 0), "Helvetica-Bold", 9),
-            ("LINEBELOW", (1, 1), (1, 2), 0.6, colors.HexColor("#5B6475")),
-            ("LINEBELOW", (3, 1), (3, 2), 0.6, colors.HexColor("#5B6475")),
-            ("VALIGN", (0, 0), (-1, -1), "BOTTOM"),
-        ]))
-        story.append(KeepTogether([summary, Spacer(1, 12), sign]))
-    if not rooms:
-        story.append(Paragraph("No allocations found for this session.", st["body"]))
-    deco = _page_decor("ATTENDANCE SHEET")
-    doc.build(story, onFirstPage=deco, onLaterPages=deco)
-    return buf.getvalue()
 
 
 # --------------------------------------------------------------------------- #

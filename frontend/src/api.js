@@ -31,7 +31,7 @@ async function request(method, url, { json, form, signal, download = false } = {
     res = await fetch(url, { method, headers, body, credentials: 'same-origin', signal })
   } catch (err) {
     if (err.name === 'AbortError') throw err
-    throw new ApiError('Cannot reach the CEMAS server. Check that the backend is running on port 5000.', 0)
+    throw new ApiError('Cannot reach the ExamEZ server. Check that the backend is running on port 5000.', 0)
   }
   const isJson = (res.headers.get('content-type') || '').includes('application/json')
   const data = isJson ? await res.json() : null
