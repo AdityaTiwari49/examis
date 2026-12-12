@@ -5,6 +5,18 @@ import { layoutLabel } from '../format.js'
 import { MiniMap } from './ui.jsx'
 
 const PRESETS = ['2-2-2', '2-3-2', '3-3', '3-2-3', '3-3-3', '2-2-2-2']
+const LAST_EDITED_LAYOUT = 'examez.last-edited-room-layout'
+
+function loadLastEditedLayout() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(LAST_EDITED_LAYOUT))
+    if (saved && Number.isInteger(saved.rows) && Number.isInteger(saved.cols)
+      && typeof saved.layout === 'string' && typeof saved.aisle_adjacent === 'boolean') return saved
+  } catch {
+    // Room editing is still available when browser storage is unavailable.
+  }
+  return null
+}
 
 /** Split a layout text into widths; returns null when it is not a valid bench pattern. */
 export const benchWidths = (text) => {
@@ -19,14 +31,16 @@ export default function RoomEditor({ room = null, groupRooms = null, addMany = f
   const { flash } = useFlash()
   const editing = !!room
   const bulk = groupRooms !== null
+  const [savedLayout] = useState(() => editing || bulk ? loadLastEditedLayout() : null)
+  const initialLayout = savedLayout ?? room
   const [roomNo, setRoomNo] = useState(room?.room_no || '')
   const [block, setBlock] = useState(room?.block || '')
   const [priority, setPriority] = useState(room?.priority ?? 1)
-  const [rows, setRows] = useState(room?.rows ?? 8)
-  const [style, setStyle] = useState(room?.layout ? 'benches' : 'single')
-  const [cols, setCols] = useState(room?.cols ?? 6)
-  const [layout, setLayout] = useState(room?.layout || '2-3-2')
-  const [aisleAdjacent, setAisleAdjacent] = useState(room ? room.aisle_adjacent : false)
+  const [rows, setRows] = useState(initialLayout?.rows ?? 8)
+  const [style, setStyle] = useState(initialLayout?.layout ? 'benches' : 'single')
+  const [cols, setCols] = useState(initialLayout?.cols ?? 6)
+  const [layout, setLayout] = useState(initialLayout?.layout || '2-3-2')
+  const [aisleAdjacent, setAisleAdjacent] = useState(initialLayout?.aisle_adjacent ?? false)
   const [busy, setBusy] = useState(false)
   const [targets, setTargets] = useState(new Set())
   const layoutGroups = new Map()
@@ -45,14 +59,13 @@ export default function RoomEditor({ room = null, groupRooms = null, addMany = f
   const newNumbers = addMany ? roomNo.split(/[,\n]+/).map((value) => value.trim()).filter(Boolean) : [roomNo.trim()]
 
   function selectLayoutGroup(key) {
-    if (key === 'all') {
-      setTargets(new Set(groupRooms.map((entry) => entry.room_no)))
-      return
-    }
     const entries = layoutGroups.get(key)
     if (!entries) return
     setTargets(new Set(entries.map((entry) => entry.room_no)))
-    const [sample] = entries
+    fillLayout(entries[0])
+  }
+
+  function fillLayout(sample) {
     setRows(sample.rows)
     setCols(sample.cols)
     setStyle(sample.layout ? 'benches' : 'single')
@@ -78,6 +91,13 @@ export default function RoomEditor({ room = null, groupRooms = null, addMany = f
       } else {
         res = await api.post('/api/designer/create-rooms', { ...shape, room_nos: newNumbers, block, priority: Number(priority) || 1 })
       }
+      if (editing || bulk) {
+        try {
+          localStorage.setItem(LAST_EDITED_LAYOUT, JSON.stringify(shape))
+        } catch {
+          // Storage failure does not change the result of the room save.
+        }
+      }
       flash(res.message, 'success')
       onSaved?.(res.room_nos || [])
     } catch (err) {
@@ -102,7 +122,6 @@ export default function RoomEditor({ room = null, groupRooms = null, addMany = f
             <label htmlFor="re-group">Select rooms by current layout</label>
             <select id="re-group" value="" onChange={(event) => selectLayoutGroup(event.target.value)}>
               <option value="">Choose a group or pick rooms below</option>
-              <option value="all">Select all rooms ({groupRooms.length})</option>
               {[...layoutGroups].map(([key, entries]) => {
                 const sample = entries[0]
                 const aisle = sample.layout ? (sample.aisle_adjacent ? ' · adjacent across aisles' : ' · aisles separate seats') : ''
@@ -114,6 +133,18 @@ export default function RoomEditor({ room = null, groupRooms = null, addMany = f
           </div>
           <fieldset className="bulk-room-targets">
             <legend>Rooms to format ({targetCount} selected)</legend>
+            <label className="check bulk-room-select-all">
+              <input
+                type="checkbox"
+                checked={groupRooms.length > 0 && targetCount === groupRooms.length}
+                disabled={groupRooms.length === 0}
+                ref={(input) => {
+                  if (input) input.indeterminate = targetCount > 0 && targetCount < groupRooms.length
+                }}
+                onChange={(event) => setTargets(new Set(event.target.checked ? groupRooms.map((entry) => entry.room_no) : []))}
+              />
+              Select all rooms
+            </label>
             <div className="bulk-room-list">
               {groupRooms.map((entry) => <label className="check" key={entry.room_no}>
                 <input type="checkbox" checked={targets.has(entry.room_no)} onChange={(event) => {
@@ -143,6 +174,14 @@ export default function RoomEditor({ room = null, groupRooms = null, addMany = f
           <div className="field"><label htmlFor="re-pr">Priority</label>
             <input id="re-pr" type="number" min="1" value={priority} onChange={(e) => setPriority(e.target.value)} /></div>
         </div>}
+        {savedLayout && (
+          <div className="actions">
+            <small className="muted">The layout fields start with your last saved edit.</small>
+            {editing && <button type="button" className="btn sm" disabled={busy} onClick={() => fillLayout(room)}>
+              Use this room’s current layout
+            </button>}
+          </div>
+        )}
         <div className="field-row">
           <div className="field"><label htmlFor="re-rows">Rows (front to back)</label>
             <input id="re-rows" type="number" min="1" max="40" value={rows} onChange={(e) => setRows(e.target.value)} /></div>
