@@ -32,8 +32,7 @@ export default function RulesPanel({ settings, onSaved }) {
         <label className="rule">
           <input type="checkbox" checked={form.diagonal_rule} onChange={(e) => setForm({ ...form, diagonal_rule: e.target.checked })} />
           <span><strong>Keep same-paper students apart diagonally</strong>
-            <small>Besides side by side and front–back, no two students of one paper sit at a diagonal. Needs at least four papers
-              per room; CAGI opens extra rooms when a paper is too large.</small></span>
+            <small>Crossing diagonals are neighbours within each row band. Graph Coloring keeps every active neighbour rule and leaves any students who cannot fit unseated.</small></span>
         </label>
         <label className="rule">
           <input type="checkbox" checked={form.attendance_rule} onChange={(e) => setForm({ ...form, attendance_rule: e.target.checked })} />

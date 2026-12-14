@@ -30,7 +30,7 @@ export default function Dashboard() {
       <div className="page-head dashboard-head">
         <div>
           <h1>Examination sessions</h1>
-          <p>Each date and shift becomes one seating plan. Generate with the proposed CAGI strategy, or a baseline to compare.</p>
+          <p>Each date and shift becomes one seating plan. Generate with the Graph Coloring strategy, or a baseline to compare.</p>
         </div>
         <div className="actions">
           <Link className="btn" to="/upload">Upload data</Link>

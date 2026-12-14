@@ -94,7 +94,7 @@ export default function Designer() {
   const [roomsWanted, setRoomsWanted] = useState('')
   const [result, setResult] = useState(null)
   const [busy, setBusy] = useState(false)
-  const [view, setView] = useState({ strategy: 'cagi', room: 0 })
+  const [view, setView] = useState({ strategy: 'graph_coloring', room: 0 })
   const [save, setSave] = useState({ room_no: '', block: '', priority: 1 })
 
   const bench = style === 'benches' ? widths(layout) : null
@@ -119,7 +119,7 @@ export default function Designer() {
         rooms: roomsWanted ? Number(roomsWanted) : null, diagonal,
       })
       setResult(res)
-      setView({ strategy: 'cagi', room: 0 })
+      setView({ strategy: 'graph_coloring', room: 0 })
     } catch (err) {
       flash(err.message, 'error')
     } finally {
@@ -214,7 +214,7 @@ export default function Designer() {
 
             <label className="check">
               <input type="checkbox" checked={diagonal} onChange={(e) => setDiagonal(e.target.checked)} />
-              Also keep the same paper apart diagonally (needs at least 4 papers per room)
+              Also keep the same paper apart diagonally within row bands
             </label>
 
             {shapeOk && (
@@ -267,7 +267,7 @@ export default function Designer() {
                   const m = result.metrics[key]
                   return (
                     <button key={key} type="button" onClick={() => setView({ ...view, strategy: key })}
-                            className={`panel strat pick ${view.strategy === key ? 'picked' : ''} ${key === 'cagi' ? 'best' : ''}`}>
+                            className={`panel strat pick ${view.strategy === key ? 'picked' : ''} ${key === 'graph_coloring' ? 'best' : ''}`}>
                       <h3>{STRATEGY_LABEL[key]}</h3>
                       <div>
                         <div className={`big ${m.total_conflicts === 0 ? 'zero' : 'bad'}`}>{thousands(m.total_conflicts)}</div>
@@ -287,19 +287,6 @@ export default function Designer() {
                 <div className="flash warning">Only {result.seats_total} seats for {result.students} students, so {result.students - result.seats_total} cannot
                   be seated in any arrangement. You need at least {result.min_rooms} rooms — leave Number of rooms blank to let ExamEZ choose.</div>
               )}
-              {result.metrics.cagi.rule_stepped_down && (
-                <div className="hint-box">With {Object.keys(result.colors).length} paper{Object.keys(result.colors).length === 1 ? '' : 's'} the diagonal rule
-                  cannot be met in {result.rooms.length} room{result.rooms.length === 1 ? '' : 's'}, so CAGI used the standard alternating pattern instead:
-                  no two students of one paper sit side by side or front–back, and {result.metrics.cagi.diagonal_conflicts} diagonal pair(s) remain.
-                  {result.rooms_conflict_free.diagonal
-                    ? ` To remove those too, use ${result.rooms_conflict_free.diagonal} rooms, or add papers (four or more mix best).`
-                    : ' Removing them as well would need more than 60 rooms — add papers instead (four or more mix best).'}
-                  {result.rooms_conflict_free.edge ? ` The alternating pattern alone needs ${result.rooms_conflict_free.edge} rooms.` : ''}</div>
-              )}
-              {result.metrics.cagi.lateral_conflicts > 0 && result.metrics.cagi.unallocated_count === 0 && (
-                <div className="hint-box">The rooms are too full for one paper, so {result.metrics.cagi.lateral_conflicts} pair(s) of the same paper had to sit
-                  side by side. One paper can fill at most half of a room without that. Leave Number of rooms blank (ExamEZ suggests {result.suggested_rooms}) or add a room.</div>
-              )}
               {result.metrics[view.strategy].unallocated_count > 0 && (
                 <div className="flash warning">{result.metrics[view.strategy].unallocated_count} students could not be seated with {STRATEGY_LABEL[view.strategy]}.
                   Add a room and press Seat students again.</div>
@@ -309,7 +296,7 @@ export default function Designer() {
                 <div className="hall-head">
                   <div>
                     <h2>{STRATEGY_LABEL[view.strategy]} — {shownRoom.room_no}</h2>
-                    <div className="meta">{result.metrics[view.strategy].rule_stepped_down ? 'Alternating pattern (diagonal rule stepped down) · ' : result.diagonal ? 'Diagonals checked · ' : ''}{result.room.label}{result.room.layout && !result.room.aisle_adjacent ? ' (aisles not counted as neighbours)' : ''} · {shownRoom.occupied} of {result.room.capacity} seats used</div>
+                    <div className="meta">Minimum colors (χ): {result.room.minimum_colors} · {result.room.label} · {shownRoom.occupied} of {result.room.capacity} seats used</div>
                   </div>
                   <div className="actions">
                     <label className="sr-only" htmlFor="pick-room">Room</label>

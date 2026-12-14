@@ -9,13 +9,19 @@ export default function SeatGrid({ room, colors, hlPaper = null, query = '', sea
   }, [room])
   const geo = roomGeometry(room.layout, room.cols, `minmax(${seatMin}px, 1fr)`, '22px')
   const q = query.trim().toUpperCase()
+  const bandStarts = new Set()
+  let bandEnd = 0
+  for (const band of (room.row_bands || '').split('-').slice(0, -1)) {
+    bandEnd += Number(band)
+    bandStarts.add(bandEnd)
+  }
   const cells = []
   for (let r = 0; r < room.rows; r++) {
     for (let c = 0; c < room.cols; c++) {
       const s = seats.get(`${r},${c}`)
       const label = `${colLetter(c)}${r + 1}`
       const pos = { gridRow: r + 1, gridColumn: geo.gridCol(c) }
-      const benchCls = geo.benches ? benchEdge(geo, c, room.cols) : ''
+      const benchCls = `${geo.benches ? benchEdge(geo, c, room.cols) : ''}${bandStarts.has(r) ? ' band-start' : ''}`
       if (!s) {
         cells.push(
           <div key={label} className={`seat vacant ${benchCls}`} style={pos} title={`${label} · vacant`}>
@@ -31,7 +37,7 @@ export default function SeatGrid({ room, colors, hlPaper = null, query = '', sea
       cells.push(
         <div key={label} className={cls} style={{ ...pos, '--bg': col.bg, '--ink-c': col.ink }}
              title={[s.label, s.roll_no, s.name, s.branch && `${s.branch} sem ${s.semester}`, `${s.subject_code} ${s.subject_name || ''}`].filter(Boolean).join(' · ')}>
-          <div className="top"><span>{s.label}{year ? <em className="yr" title={`Year ${year}`}>Y{year}</em> : null}</span><span>{s.subject_code}</span></div>
+          <div className="top"><span>{s.label || label}{year ? <em className="yr" title={`Year ${year}`}>Y{year}</em> : null}</span><span>{s.subject_code}</span></div>
           <div className="roll">{s.roll_no}</div>
         </div>)
     }

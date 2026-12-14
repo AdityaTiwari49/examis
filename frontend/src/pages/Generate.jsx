@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { api, enc } from '../api.js'
 import RoomEditor from '../components/RoomEditor.jsx'
+import SeatGrid from '../components/SeatGrid.jsx'
 import { ErrorPanel, Loading, STRATEGY_LABEL, STRATEGY_ORDER } from '../components/ui.jsx'
 import { useApi, useFlash } from '../context.jsx'
 import { layoutLabel, ms, pct, prettyDate, thousands, yearLabel } from '../format.js'
@@ -18,8 +19,11 @@ export default function Generate() {
   const { data, error, loading, reload } = useApi(`/api/generate/${enc(date)}/${enc(shift)}/setup`)
   const [papers, setPapers] = useState(null)         // Set of selected codes
   const [rooms, setRooms] = useState(null)           // Set of selected room numbers
-  const [strategy, setStrategy] = useState('cagi')
+  const [strategy, setStrategy] = useState('graph_coloring')
   const [preview, setPreview] = useState(null)
+  const [previewRoomNo, setPreviewRoomNo] = useState('')
+  const [strictColors, setStrictColors] = useState('')
+  const [pattern, setPattern] = useState(null)
   const [busy, setBusy] = useState('')
   const [editor, setEditor] = useState('')
   const [roomToEdit, setRoomToEdit] = useState('')
@@ -52,6 +56,7 @@ export default function Generate() {
       return new Set([...prev].filter((r) => free.includes(r)))
     })
     setPreview(null)
+    setPattern(null)
   }, [data, papers, busyRoom])
 
   if (loading && !data) return <Loading label="Loading session…" />
@@ -62,6 +67,8 @@ export default function Generate() {
   const selRooms = data.rooms.filter((r) => rooms.has(r.room_no))
   const students = selPapers.reduce((a, p) => a + p.eligible, 0)
   const seats = selRooms.reduce((a, r) => a + r.seats, 0)
+  const roomColorCounts = [...new Set(selRooms.map((room) => room.minimum_colors))].sort((a, b) => a - b)
+  const previewRoom = preview?.graph_rooms?.find((room) => room.room_no === previewRoomNo) || preview?.graph_rooms?.[0]
   const allPapers = papers.size === data.papers.length
   const s = data.settings
   const editRoom = data.rooms.find((room) => room.room_no === roomToEdit)
@@ -80,8 +87,22 @@ export default function Generate() {
   })
 
   const runPreview = async () => {
+    setPattern(null)
     setBusy('preview')
     try { setPreview(await api.post('/api/generate/preview', body())) } catch (err) { flash(err.message, 'error') } finally { setBusy('') }
+  }
+  async function showColorPattern() {
+    setBusy('pattern')
+    try {
+      const sheet = await api.post('/api/designer/color-pattern', {
+        room_no: previewRoom.room_no, colors: strictColors === '' ? null : Number(strictColors),
+      })
+      setPattern(sheet)
+    } catch (problem) {
+      flash(problem.message, 'error')
+    } finally {
+      setBusy('')
+    }
   }
   const generate = async () => {
     setBusy('generate')
@@ -147,7 +168,10 @@ export default function Generate() {
         {/* ---------------- 2. Rooms ---------------- */}
         <section className="panel">
           <div className="panel-head">
-            <h2>2. Rooms</h2>
+            <div>
+              <h2>2. Rooms</h2>
+              {!!roomColorCounts.length && <p>Minimum colors (χ): {roomColorCounts.join(', ')} across selected rooms.</p>}
+            </div>
             <div className="actions">
               <button type="button" className="btn sm primary" aria-expanded={adding} aria-controls={adding ? 'room-management' : undefined}
                 onClick={() => setEditor(adding ? '' : 'add')}>Add room</button>
@@ -194,17 +218,20 @@ export default function Generate() {
             </div>
             <div className="table-wrap">
               <table className="data">
-                <thead><tr><th scope="col">Use</th><th scope="col">Room</th><th scope="col">Layout</th><th scope="col" className="r">Seats</th></tr></thead>
+                <thead><tr><th scope="col">Use</th><th scope="col">Room</th><th scope="col">Layout</th>
+                  <th scope="col">Minimum colors (χ)</th><th scope="col" className="r">Seats</th></tr></thead>
                 <tbody>
                   {data.rooms.map((room) => <tr key={room.room_no}>
                     <td><input type="checkbox" checked={rooms.has(room.room_no)} disabled={!!busyRoom[room.room_no]}
                       aria-label={`Use room ${room.room_no} for seating`} onChange={() => toggle(rooms, setRooms, room.room_no)} /></td>
                     <td><strong>{room.room_no}</strong>
                       {busyRoom[room.room_no] && <><br /><small className="bad">Used by {busyRoom[room.room_no].join(', ')}</small></>}</td>
-                    <td>{room.rows} × {room.cols} · {layoutLabel(room.layout, room.cols)}</td>
+                    <td>{room.rows} × {room.cols} · {layoutLabel(room.layout, room.cols)}
+                      {room.row_bands && <><br /><small>Row bands {room.row_bands}</small></>}</td>
+                    <td>{room.minimum_colors}<br /><small>Up to {room.minimum_colors} papers per room for the simple pattern</small></td>
                     <td className="r num">{room.seats}</td>
                   </tr>)}
-                  {!data.rooms.length && <tr><td colSpan={4}>Add a room to use it for seating.</td></tr>}
+                  {!data.rooms.length && <tr><td colSpan={5}>Add a room to use it for seating.</td></tr>}
                 </tbody>
               </table>
             </div>
@@ -231,7 +258,7 @@ export default function Generate() {
                   const m = preview.metrics[k]
                   return (
                     <button type="button" key={k} onClick={() => setStrategy(k)}
-                            className={`panel strat pick ${strategy === k ? 'picked' : ''} ${k === 'cagi' ? 'best' : ''}`}>
+                            className={`panel strat pick ${strategy === k ? 'picked' : ''} ${k === 'graph_coloring' ? 'best' : ''}`}>
                       <h3>{STRATEGY_LABEL[k]}</h3>
                       <div><div className={`big ${m.total_conflicts === 0 ? 'zero' : 'bad'}`}>{thousands(m.total_conflicts)}</div>
                         <small>same-paper neighbours</small></div>
@@ -246,6 +273,37 @@ export default function Generate() {
                 })}
               </div>
             )}
+            {previewRoom && <section className="panel">
+              <div className="panel-head">
+                <div><h3>Graph Coloring seating preview</h3>
+                  <p>{previewRoom.room_no} · Minimum colors (χ): {previewRoom.minimum_colors} ·
+                    {' '}{pattern ? pattern.conflicts : preview.metrics.graph_coloring.total_conflicts} same-paper conflicts
+                    {pattern ? ' in this pattern' : ' across the proposed plan'}</p></div>
+                <div className="field">
+                  <label htmlFor="graph-preview-room">Preview room</label>
+                  <select id="graph-preview-room" value={previewRoom.room_no} disabled={!!busy} onChange={(event) => {
+                    setPreviewRoomNo(event.target.value)
+                    setStrictColors('')
+                    setPattern(null)
+                  }}>
+                    {preview.graph_rooms.map((room) => <option key={room.room_no}>{room.room_no}</option>)}
+                  </select>
+                </div>
+              </div>
+              <div className="filters">
+                <div className="field"><label htmlFor="graph-preview-colors">Pattern colors (blank for minimum)</label>
+                  <input id="graph-preview-colors" type="number" min={previewRoom.minimum_colors} max={previewRoom.rows * previewRoom.cols}
+                    value={strictColors} onChange={(event) => setStrictColors(event.target.value)} /></div>
+                <button type="button" className="btn sm" onClick={showColorPattern} disabled={!!busy}>Preview color pattern</button>
+                {pattern && <button type="button" className="btn sm" onClick={() => setPattern(null)}>Show student seats</button>}
+              </div>
+              <div className="panel-body">
+                <p className="muted">{pattern ? `${pattern.colors_used} colors in this pattern` :
+                  `${previewRoom.seats.length} students seated in this room`}</p>
+                <SeatGrid room={pattern ? { ...previewRoom, seats: pattern.seats } : previewRoom}
+                  colors={pattern?.colors || preview.colors} />
+              </div>
+            </section>}
           </div>
         </section>
       </div>

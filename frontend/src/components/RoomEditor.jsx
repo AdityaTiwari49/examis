@@ -23,6 +23,7 @@ export default function RoomEditor({ room = null, groupRooms = null, addMany = f
   const [block, setBlock] = useState(room?.block || '')
   const [priority, setPriority] = useState(room?.priority ?? 1)
   const [rows, setRows] = useState(room?.rows ?? 8)
+  const [rowBands, setRowBands] = useState(room?.row_bands || '')
   const [style, setStyle] = useState(room?.layout ? 'benches' : 'single')
   const [cols, setCols] = useState(room?.cols ?? 6)
   const [layout, setLayout] = useState(room?.layout || '2-3-2')
@@ -31,7 +32,7 @@ export default function RoomEditor({ room = null, groupRooms = null, addMany = f
   const [targets, setTargets] = useState(new Set())
   const layoutGroups = new Map()
   for (const entry of groupRooms || []) {
-    const key = JSON.stringify([entry.rows, entry.cols, entry.layout || '', !!entry.layout && entry.aisle_adjacent])
+    const key = JSON.stringify([entry.rows, entry.cols, entry.layout || '', entry.row_bands || '', !!entry.layout && entry.aisle_adjacent])
     if (!layoutGroups.has(key)) layoutGroups.set(key, [])
     layoutGroups.get(key).push(entry)
   }
@@ -39,8 +40,11 @@ export default function RoomEditor({ room = null, groupRooms = null, addMany = f
   const bench = style === 'benches' ? benchWidths(layout) : null
   const seatCols = bench ? bench.reduce((a, b) => a + b, 0) : Number(cols) || 0
   const layoutText = bench ? bench.join('-') : ''
+  const validBands = !rowBands.trim() || (/^\d+(-\d+)*$/.test(rowBands.trim())
+    && rowBands.split('-').every((part) => Number(part) > 0)
+    && rowBands.split('-').reduce((sum, part) => sum + Number(part), 0) === Number(rows))
   const shapeOk = (style === 'single' || !!bench) && Number.isInteger(Number(rows)) && Number.isInteger(seatCols)
-    && rows >= 1 && rows <= 40 && seatCols >= 1 && seatCols <= 40 && layoutText.length <= 64
+    && rows >= 1 && rows <= 40 && seatCols >= 1 && seatCols <= 40 && layoutText.length <= 64 && validBands
   const targetCount = groupRooms?.filter((entry) => targets.has(entry.room_no)).length ?? 0
   const newNumbers = addMany ? roomNo.split(/[,\n]+/).map((value) => value.trim()).filter(Boolean) : [roomNo.trim()]
 
@@ -54,6 +58,7 @@ export default function RoomEditor({ room = null, groupRooms = null, addMany = f
     setTargets(new Set(entries.map((entry) => entry.room_no)))
     const [sample] = entries
     setRows(sample.rows)
+    setRowBands(sample.row_bands || '')
     setCols(sample.cols)
     setStyle(sample.layout ? 'benches' : 'single')
     setLayout(sample.layout || '2-3-2')
@@ -66,7 +71,7 @@ export default function RoomEditor({ room = null, groupRooms = null, addMany = f
     try {
       const shape = {
         rows: Number(rows), cols: seatCols,
-        layout: layoutText, aisle_adjacent: style === 'single' ? true : aisleAdjacent,
+        layout: layoutText, row_bands: rowBands.trim(), aisle_adjacent: style === 'single' ? true : aisleAdjacent,
       }
       let res
       if (bulk) {
@@ -108,6 +113,7 @@ export default function RoomEditor({ room = null, groupRooms = null, addMany = f
                 const aisle = sample.layout ? (sample.aisle_adjacent ? ' · adjacent across aisles' : ' · aisles separate seats') : ''
                 return <option key={key} value={key}>
                   {sample.rows} × {sample.cols} · {layoutLabel(sample.layout, sample.cols)}{aisle} · {entries.length} {entries.length === 1 ? 'room' : 'rooms'}
+                  {sample.row_bands ? ` · row bands ${sample.row_bands}` : ''}
                 </option>
               })}
             </select>
@@ -150,6 +156,14 @@ export default function RoomEditor({ room = null, groupRooms = null, addMany = f
             <div className="field"><label htmlFor="re-cols">Seats per row</label>
               <input id="re-cols" type="number" min="1" max="40" value={cols} onChange={(e) => setCols(e.target.value)} /></div>
           )}
+        </div>
+        <div className="field">
+          <label htmlFor="re-row-bands">Row bands (optional)</label>
+          <input id="re-row-bands" type="text" value={rowBands} maxLength={80} aria-invalid={!validBands}
+            placeholder="2-3-2 for 7 rows" onChange={(event) => setRowBands(event.target.value)} />
+          <small className={validBands ? 'muted' : 'bad'}>
+            {validBands ? 'Between bands, only straight front-to-back neighbours are connected.' : 'Use positive counts separated by dashes that add up to the room’s rows.'}
+          </small>
         </div>
 
         <fieldset className="choice">

@@ -33,7 +33,7 @@ export default function Compare() {
   if (loading && !data) return <Loading label="Running all three strategies…" />
   if (error) return <ErrorPanel error={error} onRetry={reload} />
 
-  const cagi = data.metrics.cagi
+  const graph_coloring = data.metrics.graph_coloring
   const worst = Math.max(...data.order.map((s) => data.metrics[s].total_conflicts), 1)
   const pv = data.preview
 
@@ -43,7 +43,7 @@ export default function Compare() {
         <div>
           <div className="crumbs"><Link to="/">Sessions</Link> / <Link to={`/plan/${enc(date)}/${enc(shift)}`}>{date} {shift}</Link> / Compare</div>
           <h1>Strategy comparison</h1>
-          <p>All three strategies run on the same {thousands(cagi.candidates_count)} candidates ({Object.keys(data.papers).length} papers) and
+          <p>All three strategies run on the same {thousands(graph_coloring.candidates_count)} candidates ({Object.keys(data.papers).length} papers) and
             the same rooms. Nothing is saved until you apply one.</p>
           <p className="muted">Rules: {data.settings.diagonal_rule ? 'side, front–back and diagonal neighbours' : 'side and front–back neighbours'}
             {data.settings.attendance_rule ? ` · attendance ≥ ${data.settings.attendance_cutoff}% (${data.debarred} student${data.debarred === 1 ? '' : 's'} left out)` : ' · attendance rule off'}.</p>
@@ -54,7 +54,7 @@ export default function Compare() {
         <div className="compare-grid">
           {data.order.map((key) => {
             const m = data.metrics[key]
-            const best = key === 'cagi'
+            const best = key === 'graph_coloring'
             return (
               <section key={key} className={`panel strat ${best ? 'best' : ''}`}>
                 <h3>{STRATEGY_LABEL[key]} {best && <span className="badge allocated">Proposed</span>}</h3>
@@ -85,7 +85,7 @@ export default function Compare() {
                 {data.order.map((key) => {
                   const m = data.metrics[key]
                   return (
-                    <tr key={key} style={key === 'cagi' ? { background: 'var(--green-wash)' } : undefined}>
+                    <tr key={key} style={key === 'graph_coloring' ? { background: 'var(--green-wash)' } : undefined}>
                       <td><strong>{STRATEGY_LABEL[key]}</strong></td>
                       <td className="r num">{thousands(m.candidates_count)}</td><td className="r num">{thousands(m.allocated_count)}</td>
                       <td className={`r num ${m.unallocated_count ? 'bad' : ''}`}>{m.unallocated_count}</td>

@@ -4,9 +4,9 @@ import { api, enc } from '../api.js'
 import { useFlash } from '../context.jsx'
 import { STATUS_LABEL, roomGeometry } from '../format.js'
 
-export const STRATEGY_ORDER = ['cagi', 'sequential', 'round_robin']
-export const STRATEGY_LABEL = { cagi: 'Proposed CAGI', sequential: 'Sequential', round_robin: 'Column Round-Robin' }
-const SHORT_LABEL = { cagi: 'CAGI (proposed)', sequential: 'Sequential', round_robin: 'Round-robin' }
+export const STRATEGY_ORDER = ['graph_coloring', 'sequential', 'round_robin']
+export const STRATEGY_LABEL = { cagi: 'CAGI (legacy)', graph_coloring: 'Graph Coloring', sequential: 'Sequential', round_robin: 'Column Round-Robin' }
+const SHORT_LABEL = { graph_coloring: 'Graph Coloring', sequential: 'Sequential', round_robin: 'Round-robin' }
 
 export const Icon = {
   sessions: (
@@ -87,7 +87,7 @@ export function Empty({ title, children, actions }) {
 }
 
 /** Strategy dropdown + Generate button. Navigates to the plan with a flash message. */
-export function GenerateForm({ examDate, shift, initial = 'cagi', label = 'Generate', compact = false, fixed = false, primary = true, onDone }) {
+export function GenerateForm({ examDate, shift, initial = 'graph_coloring', label = 'Generate', compact = false, fixed = false, primary = true, onDone }) {
   const [strategy, setStrategy] = useState(initial)
   const [busy, setBusy] = useState(false)
   const { flash } = useFlash()

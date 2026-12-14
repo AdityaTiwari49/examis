@@ -3,44 +3,26 @@
 B.Tech project, Department of CSE (AIML), G.L. Bajaj Institute of Technology & Management, Greater Noida
 (affiliated to Dr. A.P.J. Abdul Kalam Technical University, Lucknow), session 2026–27.
 
-CEMAS replaces hand-made spreadsheet seating plans. The examination cell uploads students, the date sheet and
-rooms. For any date and shift, CEMAS seats every candidate with the **Constraint-Aware Greedy Interleaving
-(CAGI)** algorithm, so no two students writing the same paper sit side by side or one behind the other. It then
-produces seating charts, attendance sheets, notice-board lists and a master Excel workbook. Students look up
-their seat by roll number.
+ExamEZ manages exam schedules, seating plans, attendance and exam reports. Admins upload students,
+schedule papers and set up rooms. The Graph Coloring strategy applies repeatable room patterns and
+rotates papers across rooms. Students look up their seats by roll number.
 
 **Stack:** React 18 (Vite) frontend · Flask 3 JSON API · SQLAlchemy 2 ORM · MySQL (PyMySQL driver) ·
 Pandas/OpenPyXL import · ReportLab PDFs · OpenPyXL Excel export.
-
-| Busiest session (14 Dec 2026, Morning: 935 candidates, 12 papers) | Sequential | Round-robin | **CAGI** |
-|---|---:|---:|---:|
-| Same-paper neighbour pairs (lateral) | 1,534 (770) | 837 (10) | **0 (0)** |
-| Rooms used / utilisation | 18 / 97.40 % | 18 / 97.40 % | **18 / 97.40 %** |
 
 ## Exam rules (Sessions page → Exam rules)
 
 | Rule | Default | Effect |
 |---|---|---|
-| **Keep same-paper students apart diagonally** | on | CAGI also bans the papers of the already-seated front-left and back-left seats, so no two students of one paper sit side by side, front–back **or diagonally** (all 8 surrounding seats). On the sample morning session the original rule left 205 diagonal pairs; with this rule there are 0, in the same 18 rooms. |
-| **Seat only students who meet the attendance requirement** | on, 70 % | Students whose overall attendance is below the cut-off are left out of every plan, counted on the dashboard and listed on the Eligibility page. Students without an uploaded figure are treated as eligible. Eligible means attendance ≥ cut-off. |
+| **Keep same-paper students apart diagonally** | on | Adds both diagonals within each crossed cell. Between row bands, only straight front-to-back bridges connect seats. |
+| **Seat only students who meet the attendance requirement** | on, 70 % | Students below the threshold need a manual allowance. Missing attendance is treated as eligible. |
 
-Changing a rule marks existing plans as **Data changed** so they can be regenerated. Each run records the rules it
-used (neighbour rule, cut-off, students left out).
+Changing a rule marks previous plans as **Data changed**. Each generated plan records the rules it used.
 
-When rooms or papers are too few, CAGI degrades in a fixed order of what matters most:
-1. **Diagonal rule** (if on) — kept whenever everyone fits.
-2. **Step-down to the alternating pattern** — if the diagonal rule can't seat everyone, CAGI keeps side-by-side
-   and front–back neighbours on different papers (the classic checkerboard) and reports the diagonal pairs left.
-3. **Weighted relaxation** — only if students still don't fit: each goes to the vacant seat where it does least
-   harm (side-by-side weighs 100, front–back 10, diagonal 1).
-
-Each paper's roll numbers are always laid out in seat order — column by column, room by room — so a chart reads
-like a hand-made one (e.g. BAI301-001…004 down column A, -005 continues in column B).
-The Room Designer finds the true fewest rooms for each rule level by trying them.
-
-Why the diagonal rule needs four papers: counting diagonals, any 2×2 block of seats is fully connected, so a full
-room needs at least 4 different papers and one paper can fill only about a quarter of a room (half under the
-side/front-back rule). CAGI opens extra rooms when a paper is too large instead of seating neighbours together.
+The Generate page shows each room's minimum color count (χ). The simple plan assigns at most χ
+different papers in each room. Rotating paper assignments across consecutive rooms distributes the
+larger and smaller color classes without changing the location of those classes. If the available
+patterns cannot seat every student, the remaining students are reported as unseated.
 
 ### Student year on every seat
 
@@ -75,15 +57,15 @@ Neighbour rules used by the algorithm, the conflict count and the reports:
 - students **across an aisle** are neighbours only if the room's `aisle_neighbours` is `yes`
   (the default; set `no` when aisles are wide enough that copying across them isn't a concern).
 
-CAGI works unchanged on any layout: every neighbour pair is still a left/right or front/back pair visited in
-column order, so the zero-conflict guarantee holds. With `aisle_neighbours = no` the same paper may sit either
-side of an aisle, so a dominant paper needs fewer vacant seats.
+Optional **row bands** are row counts separated by dashes, such as `2-3-2` for a seven-row room.
+Set them when adding or editing rooms, individually or in bulk. A blank value makes the whole room one
+band. Open column aisles and row-band boundaries affect the room graph independently.
 
 ### Room designer (`/designer`, public)
 
 A page anyone can use without signing in: choose rows, single seats or a bench pattern (presets 2-2-2,
 2-3-2, 3-3, 3-2-3, 3-3-3, 2-2-2-2 or your own), whether aisles count, and the papers with their student counts.
-It runs Sequential, Round-Robin and CAGI on identical input, shows each room's colour-coded arrangement and
+It runs Sequential, Round-Robin and Graph Coloring on identical input, shows each room's colour-coded arrangement and
 lets you download it as CSV. Signed-in staff can **save the layout as a real examination room**.
 
 ---
@@ -97,7 +79,7 @@ lets you download it as CSV. Signed-in staff can **save the layout as a real exa
 └───────────────────────────────────────┬────────────────────────────────────────┘
                                         │ JSON / PDF / XLSX
 ┌──────────── backend/  Flask JSON API (app.py) ─────────────────────────────────┐
-│ auth + CSRF │ importer.py (Pandas) │ session builder │ allocator.py (CAGI)     │
+│ auth + CSRF │ importer.py (Pandas) │ session builder │ allocator.py (Graph Coloring)     │
 │ reports.py (ReportLab, OpenPyXL)   │ serves frontend/dist in production        │
 └───────────────────────────────────────┬────────────────────────────────────────┘
                                         │ SQLAlchemy 2.0 ORM (models.py)
@@ -130,7 +112,7 @@ cemas/
 │   ├── app.py              Flask app factory + all /api routes; serves the React build
 │   ├── models.py           SQLAlchemy ORM models and constraints
 │   ├── database.py         DATABASE_URL handling, schema creation, admin seeding, upserts, CLI
-│   ├── allocator.py        CAGI + sequential + round-robin engine and metrics (framework-free)
+│   ├── allocator.py        Graph Coloring + sequential + round-robin engine and metrics (framework-free)
 │   ├── importer.py         CSV/XLSX reading, header normalisation, validation, upsert
 │   ├── reports.py          ReportLab PDFs and OpenPyXL master workbook
 │   ├── make_sample_data.py Deterministic dataset (1,385 students, 90 papers, 23 rooms)
@@ -255,7 +237,7 @@ $env:CEMAS_TEST_DATABASE_URL = "mysql+pymysql://cemas:pw@localhost:3306/cemas_te
 python -m unittest -v test_cases
 ```
 
-The suite covers the Table 4.1 worked example, a reproduction of Table 5.3, functional cases TC01–TC18 from
+The suite covers minimum and strict coloring, cyclic room assignments, and functional cases TC01–TC18 from
 Table 5.8 (auth, bad and good CSV/XLSX uploads, no double booking, every candidate seated once, capacity limits,
 zero conflicts, re-run idempotency, lookup, protected downloads), CSRF, logout, records paging and the
 “data changed” status.
@@ -267,9 +249,8 @@ python make_sample_data.py --xlsx    # regenerate sample_data\ (deterministic)
 python experiments.py --plots        # results\*.csv, results\summary.md, results\fig_*.png
 ```
 
-The real-session figures match Table 5.3 exactly. The generated workloads (Tables 5.4–5.6) use rooms added in
-A/B/C rotation until capacity exceeds the candidates by 15 %, so their room counts and utilisation differ
-slightly from the report. The findings are the same.
+Table 5.3 records the historical allocator benchmark. The experiment script reports current results,
+including Graph Coloring room counts and utilisation.
 
 ## Input formats
 
@@ -304,28 +285,31 @@ slightly from the report. The findings are the same.
 
 State-changing requests must send the `X-CSRF-Token` header. The React client does this automatically.
 
-## The CAGI algorithm
+## Graph Coloring
 
-1. Group candidates by `subject_code` and sort each paper's queue by `roll_no`.
-2. Take rooms by `priority` and visit seats column by column, front to back.
-3. At seat `(row, col)`, ban the papers of the already-seated **left** and **front** neighbours.
-4. Seat the next candidate of the non-banned paper with the **largest remaining queue** (ties go to the lowest
-   code). If every waiting paper is banned, leave the seat vacant.
-5. **Relaxation:** only if rooms run out, fill vacant seats with the paper that creates the fewest same-paper
-   neighbours.
+The room graph connects horizontal neighbours (subject to the aisle rule), consecutive rows
+vertically, and both diagonals of each crossed cell within a band when diagonals are enabled.
+A crossed cell is a four-vertex clique, so χ is exactly 4. With no crossed cell, the graph is bipartite
+(χ = 2 if it has an edge, or 1 for an edgeless graph).
 
-The right and back neighbours later avoid this seat's paper, so every edge is checked once. Without relaxation
-the plan has **zero conflicts**. Complexity is `O(N log N + N·P)`.
+The allocator assigns each paper to a color class and fills that class column by column, front to back.
+It rotates the paper queue and the color offset across successive rooms. This keeps the seat pattern
+repeatable and preserves the adjacency constraints even when counts differ.
+
+Use **Preview strategies** on Generate to inspect student placements without saving them. In the
+preview, **Preview color pattern** displays the minimum room pattern if the color count is blank
+or a strict K-coloring when a count is supplied. Strict K is a visualization for cases where more than
+χ colors are desired. It uses a repeated modular pattern when applicable and can split independent
+color classes to introduce additional colors. It checks seat coverage, distinct colors and every edge.
+Construction and verification take O(V + E) time and O(V) space per room.
 
 ## Upgrading an existing database
 
 Databases created by an earlier version are upgraded automatically on start-up: CEMAS adds any missing columns
-(`rooms.layout`, `rooms.aisle_adjacent`, `students.attendance` and the rule columns on `runs`) and prints
+(`rooms.layout`, `rooms.aisle_adjacent`, `rooms.row_bands`, `students.attendance` and the rule columns on `runs`) and prints
 `Database upgraded: added …`. No data is lost and nothing needs to be run by hand.
 
-Note for the project report: Table 5.3 uses the original rule set (side and front–back neighbours, no attendance
-filter). The test suite reproduces it with those settings; switch both rules off on the Sessions page to see the
-same figures in the app.
+Table 5.3 uses the historical side and front-to-back neighbour rule with attendance filtering disabled.
 
 ## Push to GitHub
 
@@ -333,7 +317,7 @@ same figures in the app.
 cd cemas
 git init
 git add .
-git commit -m "CEMAS: React + Flask API + SQLAlchemy/MySQL exam seating with CAGI"
+git commit -m "CEMAS: React + Flask API + SQLAlchemy/MySQL exam seating with Graph Coloring"
 git branch -M main
 # create an empty repository named "cemas" on github.com first, then:
 git remote add origin https://github.com/<your-username>/cemas.git

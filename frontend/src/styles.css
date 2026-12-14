@@ -413,6 +413,7 @@ select { padding-right: 28px; }
 .seat-grid.dim .seat:not(.hl) { opacity: .28; }
 .seat.hl { box-shadow: 0 0 0 2px var(--ink-c); }
 .seat.found { box-shadow: 0 0 0 3px var(--red-pen); z-index: 1; transform: scale(1.04); }
+.seat.band-start { border-top: 3px solid var(--blue); }
 
 .side { display: grid; gap: 16px; position: sticky; top: 20px; }
 .legend { list-style: none; margin: 0; padding: 0; }
