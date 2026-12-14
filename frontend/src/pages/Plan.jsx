@@ -106,6 +106,7 @@ export default function Plan() {
                 <div>
                   <h2>Room {room.room_no}</h2>
                   <div className="meta">Block {room.block || '—'} · {room.rows} rows × {room.cols} columns, {layoutLabel(room.layout, room.cols)}
+                    {room.minimum_colors && ` · χ = ${room.minimum_colors}`}
                     {room.layout && !room.aisle_adjacent ? ' (aisles not counted as neighbours)' : ''} · {room.occupied} of {room.rows * room.cols} seats used</div>
                 </div>
                 <div className="hall-tools">

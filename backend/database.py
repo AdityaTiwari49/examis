@@ -67,6 +67,7 @@ def create_schema() -> None:
 _ADDED_COLUMNS = [
     ("rooms", "layout", "VARCHAR(64) NOT NULL DEFAULT ''"),
     ("rooms", "aisle_adjacent", "BOOLEAN NOT NULL DEFAULT 1"),
+    ("rooms", "row_bands", "VARCHAR(80) NOT NULL DEFAULT ''"),
     ("students", "attendance", "FLOAT NULL"),
     ("students", "attendance_override", "BOOLEAN NOT NULL DEFAULT 0"),
     ("runs", "diagonal", "BOOLEAN NOT NULL DEFAULT 0"),

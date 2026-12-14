@@ -6,7 +6,7 @@ returns placements plus quality metrics. No Flask, no SQL, no I/O, so it can
 be unit-tested, benchmarked and swapped out on its own.
 
 Strategies (all run on identical inputs):
-    * "cagi"        Proposed Constraint-Aware Greedy Interleaving
+    * "graph_coloring" Minimum-color room patterns with cyclic paper assignment
     * "sequential"  Baseline 1: sort by (paper, roll) and fill row by row
     * "round_robin" Baseline 2: whole columns given to papers in rotation
 
@@ -22,24 +22,24 @@ Room layouts
     a 2-seater (7 seats per row). Students on the same bench are always
     neighbours; students across an aisle are neighbours only when
     aisle_adjacent=True. Front/back neighbours are the same seat position in
-    consecutive rows. CAGI's guarantee still holds because every neighbour
-    pair is still a (left, right) or (front, back) pair of the grid.
+    consecutive rows. Optional row bands retain vertical bridges across band boundaries
+    and restrict diagonal edges to seats within the same band.
 """
 from __future__ import annotations
 
 import re
 import time
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from functools import lru_cache
 from dataclasses import dataclass, field, asdict
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 STRATEGIES: Dict[str, str] = {
-    "cagi": "Proposed CAGI",
+    "graph_coloring": "Graph Coloring",
     "sequential": "Sequential",
     "round_robin": "Column Round-Robin",
 }
-DEFAULT_STRATEGY = "cagi"
+DEFAULT_STRATEGY = "graph_coloring"
 
 
 # --------------------------------------------------------------------------- #
@@ -62,6 +62,8 @@ class Room:
     block: str = ""
     layout: Tuple[int, ...] = ()        # bench widths per row, e.g. (2, 3, 2); () = plain grid
     aisle_adjacent: bool = True         # are students across an aisle neighbours?
+
+    row_bands: Tuple[int, ...] = ()    # () means one band covering all rows
 
     @property
     def capacity(self) -> int:
@@ -202,14 +204,14 @@ def rooms_needed(paper_sizes: Sequence[int], room: Room, diagonal: bool) -> int:
 
 def fewest_rooms(candidates: Sequence[Candidate], template: Room, diagonal: bool, max_rooms: int = 60) -> Optional[int]:
     """
-    Smallest number of rooms like `template` in which CAGI seats everyone with ZERO conflicts under the
-    given rule (found by actually running the main pass; binary search). None if more than max_rooms.
+    Smallest number of identical rooms in which the cyclic pattern seats everyone.
+    Runs use the same room prefix, so binary search can find the first successful size.
     """
     def fits(n: int) -> bool:
-        rooms = [Room(f"_{i}", template.rows, template.cols, i, "", template.layout, template.aisle_adjacent)
+        rooms = [Room(f"_{i}", template.rows, template.cols, i, "", template.layout, template.aisle_adjacent, template.row_bands)
                  for i in range(n)]
-        _, queues, _, _ = _cagi_main_pass(candidates, rooms, diagonal)
-        return not any(queues.values())
+        _, unallocated = allocate_graph_coloring(candidates, rooms, diagonal)
+        return not unallocated
 
     lo = max(1, -(-len(candidates) // template.capacity))
     if not fits(max_rooms):
@@ -258,158 +260,124 @@ def _validate(candidates: Sequence[Candidate], rooms: Sequence[Room]) -> None:
             raise ValueError(f"Duplicate room: {r.room_no}")
         if r.layout and sum(r.layout) != r.cols:
             raise ValueError(f"Room {r.room_no}: layout {format_layout(r.layout)} does not add up to {r.cols} columns")
+        if r.row_bands and (sum(r.row_bands) != r.rows or min(r.row_bands) < 1):
+            raise ValueError(f"Room {r.room_no}: row bands must add up to {r.rows} rows")
         names.add(r.room_no)
 
 
 # --------------------------------------------------------------------------- #
-# Strategy 1 — Proposed CAGI
+# Strategy 1 — Graph coloring
 # --------------------------------------------------------------------------- #
-def _cagi_main_pass(candidates: Sequence[Candidate], rooms: Sequence[Room], diagonal: bool):
-    """Greedy column-major pass. Returns (placements, queues, grid, vacant)."""
-    queues = _paper_queues(candidates)
-    grid: Dict[Tuple[str, int, int], str] = {}
-    placements: List[Placement] = []
-    vacant: List[Tuple[Room, int, int]] = []
+def parse_row_bands(value, rows: int) -> Tuple[int, ...]:
+    if not value:
+        return ()
+    if not isinstance(value, str) or not re.fullmatch(r"\d+(?:-\d+)*", value.strip()):
+        raise ValueError("Row bands must be positive counts separated by dashes, e.g. 2-3-2.")
+    widths = tuple(int(part) for part in value.strip().split("-"))
+    if min(widths) < 1 or sum(widths) != rows:
+        raise ValueError(f"Row bands must add up to {rows} rows.")
+    return widths if len(widths) > 1 else ()
 
-    def remaining() -> bool:
-        return any(queues.values())
 
-    for room in order_rooms(rooms):
-        if not remaining():
-            break
-        rn = room.room_no
+@lru_cache(maxsize=256)
+def band_boundaries(bands: Tuple[int, ...]) -> frozenset:
+    boundaries, row = set(), 0
+    for count in bands[:-1]:
+        row += count
+        boundaries.add(row)
+    return frozenset(boundaries)
+
+
+def seat_edges(room: Room, diagonal: bool):
+    """Yield each undirected edge once, including bridges and optional crossed cells."""
+    boundaries = band_boundaries(room.row_bands)
+    for row in range(room.rows):
         for col in range(room.cols):
-            if not remaining():
-                break
-            for row in range(room.rows):
-                if not remaining():
-                    break
-                banned = {grid.get((rn, row - 1, col))}                        # front
-                if room.lateral_ok(col - 1):
-                    banned.add(grid.get((rn, row, col - 1)))                   # left
-                    if diagonal:
-                        banned.add(grid.get((rn, row - 1, col - 1)))           # front-left
-                        banned.add(grid.get((rn, row + 1, col - 1)))           # back-left
-                best_code: Optional[str] = None
-                best_len = 0
-                for code, q in queues.items():  # codes iterate in sorted order
-                    n = len(q)
-                    if n and code not in banned and n > best_len:
-                        best_code, best_len = code, n
-                if best_code is None:
-                    vacant.append((room, row, col))
-                    continue
-                cand = queues[best_code].popleft()
-                grid[(rn, row, col)] = best_code
-                placements.append(Placement(cand.roll_no, best_code, rn, row, col))
-    return placements, queues, grid, vacant
-
-
-def allocate_cagi(candidates: Sequence[Candidate], rooms: Sequence[Room], diagonal: bool = False):
-    """
-    Constraint-Aware Greedy Interleaving (Algorithm 4.3 of the report).
-
-    Main pass: rooms in priority order, seats column-major and front-to-back.
-    When seat (r, c) is visited its LEFT (r, c-1) and FRONT (r-1, c) neighbours
-    are already decided, its RIGHT and BACK neighbours are not. Ban the papers
-    of the left and front neighbours (and, with the diagonal rule, front-left and
-    back-left) and choose, among non-empty non-banned papers, the one with the
-    largest remaining queue (ties: subject code). Every neighbour pair is checked
-    exactly once -> zero conflicts if everyone is seated in the main pass.
-
-    Rule step-down: if the diagonal rule cannot seat everyone (too few papers or
-    rooms), the main pass is repeated with side + front/back only. This gives the
-    classic alternating/checkerboard pattern instead of putting bench-mates or
-    front/back pairs together.
-
-    Relaxation: only if candidates are still waiting after that. Each one goes to
-    the vacant seat where it does least harm — a side-by-side neighbour weighs
-    100, front/back 10, diagonal 1.
-
-    Finally each paper's roll numbers are laid out in seat order (column by
-    column, room by room) so the chart reads like a hand-made one.
-    """
-    placements, queues, grid, vacant = _cagi_main_pass(candidates, rooms, diagonal)
-    stepped_down = False
-    if diagonal and any(queues.values()):
-        alt = _cagi_main_pass(candidates, rooms, False)
-        if sum(len(q) for q in alt[1].values()) < sum(len(q) for q in queues.values()):
-            placements, queues, grid, vacant = alt
-            stepped_down = True
-    if any(queues.values()) and vacant:
-        _relax(queues, grid, placements, vacant, diagonal)
-    placements = _renumber_in_seat_order(placements, rooms)
-    unallocated = [c for q in queues.values() for c in q]
-    allocate_cagi.last_info = {"rule_stepped_down": stepped_down}
-    return placements, unallocated
-
-
-# Relaxation weights: side by side >> front/back >> diagonal
-W_LATERAL, W_FRONT_BACK, W_DIAGONAL = 100, 10, 1
-
-
-def _relax(queues, grid, placements, vacant, diagonal: bool) -> None:
-    order = {(room.room_no, r, c): i for i, (room, r, c) in enumerate(vacant)}
-    room_of = {(room.room_no, r, c): room for room, r, c in vacant}
-    open_seats = set(order)
-    # cost[seat][paper] = weighted count of same-paper neighbours if `paper` sat in `seat`
-    cost = {seat: defaultdict(int) for seat in open_seats}
-
-    def neighbours(room, rn, r, c):
-        yield (rn, r - 1, c), W_FRONT_BACK
-        yield (rn, r + 1, c), W_FRONT_BACK
-        for dc, ok in ((-1, room.lateral_ok(c - 1)), (1, room.lateral_ok(c))):
-            if ok:
-                yield (rn, r, c + dc), W_LATERAL
+            seat = (row, col)
+            if row + 1 < room.rows:
+                yield seat, (row + 1, col)
+            if room.lateral_ok(col):
+                yield seat, (row, col + 1)
                 if diagonal:
-                    yield (rn, r - 1, c + dc), W_DIAGONAL
-                    yield (rn, r + 1, c + dc), W_DIAGONAL
-
-    for seat in open_seats:
-        rn, r, c = seat
-        for nb, w in neighbours(room_of[seat], rn, r, c):
-            code = grid.get(nb)
-            if code is not None:
-                cost[seat][code] += w
-
-    while open_seats and any(queues.values()):
-        best = None
-        for seat in open_seats:
-            cs = cost[seat]
-            for code, q in queues.items():
-                if q:
-                    key = (cs.get(code, 0), -len(q), order[seat], code)
-                    if best is None or key < best[0]:
-                        best = (key, seat, code)
-        _, seat, code = best
-        cand = queues[code].popleft()
-        grid[seat] = code
-        placements.append(Placement(cand.roll_no, code, seat[0], seat[1], seat[2]))
-        open_seats.discard(seat)
-        rn, r, c = seat
-        for nb, w in neighbours(room_of[seat], rn, r, c):   # neighbours are symmetric
-            if nb in open_seats:
-                cost[nb][code] += w
+                    for other in (row - 1, row + 1):
+                        if 0 <= other < room.rows and max(row, other) not in boundaries:
+                            yield seat, (other, col + 1)
 
 
-def _renumber_in_seat_order(placements: List[Placement], rooms: Sequence[Room]) -> List[Placement]:
-    """
-    Give each paper's seats to its candidates in roll-number order, following the seating order
-    (rooms by priority, then column by column, front to back) — the way charts are drawn by hand.
-    Which paper sits where is unchanged, so every conflict metric is unchanged.
-    """
-    rank = {r.room_no: i for i, r in enumerate(order_rooms(rooms))}
-    seats_by_paper: Dict[str, List[Placement]] = defaultdict(list)
-    for p in placements:
-        seats_by_paper[p.subject_code].append(p)
-    out: List[Placement] = []
-    for code, ps in seats_by_paper.items():
-        rolls = sorted(p.roll_no for p in ps)
-        seats = sorted(ps, key=lambda p: (rank.get(p.room_no, 0), p.col, p.row))
-        out += [Placement(roll, code, s.room_no, s.row, s.col) for roll, s in zip(rolls, seats)]
-    return out
+def minimum_colors(room: Room, diagonal: bool) -> int:
+    """A crossed cell is K4. Without one, the graph is a bipartite grid or edgeless."""
+    horizontal = any(room.lateral_ok(col) for col in range(room.cols - 1))
+    vertical = room.rows > 1
+    crossed_cell = vertical and len(band_boundaries(room.row_bands)) < room.rows - 1
+    return 4 if diagonal and horizontal and crossed_cell else 2 if horizontal or vertical else 1
 
-# --------------------------------------------------------------------------- #
+
+def verify_room_coloring(room: Room, diagonal: bool, colors: dict, expected_colors: int | None = None) -> int:
+    """Check coverage for full patterns and return the count of equal-color edges."""
+    if expected_colors is not None:
+        seats = {(row, col) for row in range(room.rows) for col in range(room.cols)}
+        if set(colors) != seats or len(set(colors.values())) != expected_colors:
+            raise ValueError("The pattern does not cover every seat with the requested number of colors.")
+    return sum(a in colors and b in colors and colors[a] == colors[b]
+               for a, b in seat_edges(room, diagonal))
+
+
+def room_color_pattern(room: Room, diagonal: bool, strict_colors: int | None = None) -> dict:
+    """Construct a minimum or strict K pattern and verify it in O(V + E) time and O(V) space."""
+    chi = minimum_colors(room, diagonal)
+    target = chi if strict_colors is None else strict_colors
+    if not chi <= target <= room.capacity:
+        raise ValueError(f"Choose between {chi} and {room.capacity} colors for this room.")
+    seats = [(row, col) for col in range(room.cols) for row in range(room.rows)]
+    if chi == 4 and target >= 5:
+        pattern = {(r, c): (r + 2 * c) % target for r, c in seats}
+        if len(set(pattern.values())) == target:
+            if verify_room_coloring(room, diagonal, pattern, target):
+                raise RuntimeError("The room pattern contains a conflict.")
+            return pattern
+    # Splitting independent classes preserves a valid coloring even in narrow or fragmented grids.
+    pattern = {(r, c): (r % 2) * 2 + c % 2 if chi == 4 else (r + c) % chi for r, c in seats}
+    counts = Counter(pattern.values())
+    next_color = chi
+    for seat in seats:
+        if next_color >= target:
+            break
+        old = pattern[seat]
+        if counts[old] > 1:
+            counts[old] -= 1
+            pattern[seat] = next_color
+            next_color += 1
+    if verify_room_coloring(room, diagonal, pattern, target):
+        raise RuntimeError("The room pattern contains a conflict.")
+    return pattern
+
+
+def allocate_graph_coloring(candidates: Sequence[Candidate], rooms: Sequence[Room], diagonal: bool = False):
+    queues = _paper_queues(candidates)
+    papers = sorted(queues, key=lambda code: (-len(queues[code]), code))
+    cycle = deque(papers)
+    placements = []
+    for room_index, room in enumerate(order_rooms(rooms)):
+        if not cycle:
+            break
+        classes = [[] for _ in range(minimum_colors(room, diagonal))]
+        for seat, color in room_color_pattern(room, diagonal).items():
+            classes[color].append(seat)
+        # Rotate the paper queue and the color offset independently so uneven
+        # class sizes in odd-width or odd-height rooms are shared across rooms.
+        for i in range(min(len(cycle), len(classes))):
+            paper = cycle.popleft()
+            slots = classes[(i + room_index) % len(classes)]
+            for row, col in slots:
+                if not queues[paper]:
+                    break
+                candidate = queues[paper].popleft()
+                placements.append(Placement(candidate.roll_no, paper, room.room_no, row, col))
+            if queues[paper]:
+                cycle.append(paper)
+    return placements, [candidate for paper in papers for candidate in queues[paper]]
+
+
 # Strategy 2 — Sequential baseline (mirrors manual practice)
 # --------------------------------------------------------------------------- #
 def allocate_sequential(candidates: Sequence[Candidate], rooms: Sequence[Room], diagonal: bool = False):
@@ -474,7 +442,7 @@ def allocate_round_robin(candidates: Sequence[Candidate], rooms: Sequence[Room],
 
 
 _DISPATCH = {
-    "cagi": allocate_cagi,
+    "graph_coloring": allocate_graph_coloring,
     "sequential": allocate_sequential,
     "round_robin": allocate_round_robin,
 }
@@ -502,7 +470,7 @@ def compute_metrics(candidates: Sequence[Candidate], rooms: Sequence[Room],
                 total += 1
                 lateral += 1
             for dr in (-1, 1):                                  # front-right, back-right
-                if grid.get((rn, row + dr, col + 1)) == code:
+                if (not room or max(row, row + dr) not in band_boundaries(room.row_bands)) and grid.get((rn, row + dr, col + 1)) == code:
                     diag += 1
         if grid.get((rn, row + 1, col)) == code:                # back neighbour (same column)
             total += 1
@@ -535,25 +503,26 @@ def count_conflicts(placements: Sequence[Placement]) -> Tuple[int, int]:
 # --------------------------------------------------------------------------- #
 def allocate(candidates: Sequence[Candidate], rooms: Sequence[Room],
              strategy: str = DEFAULT_STRATEGY, diagonal: bool = False) -> AllocationResult:
+    if strategy == "cagi":  # Compatibility for old API clients; CAGI is no longer run.
+        strategy = DEFAULT_STRATEGY
     if strategy not in _DISPATCH:
         raise ValueError(f"Unknown strategy '{strategy}'. Choose from {sorted(_DISPATCH)}")
     candidates = list(candidates)
     rooms = list(rooms)
     _validate(candidates, rooms)
     t0 = time.perf_counter()
-    allocate_cagi.last_info = {"rule_stepped_down": False}
     placements, unallocated = _DISPATCH[strategy](candidates, rooms, diagonal)
     runtime_ms = (time.perf_counter() - t0) * 1000.0
     metrics = compute_metrics(candidates, rooms, placements, diagonal)
-    metrics["rule_stepped_down"] = bool(strategy == "cagi" and allocate_cagi.last_info["rule_stepped_down"])
+    metrics["rule_stepped_down"] = False
     metrics["runtime_ms"] = round(runtime_ms, 3)
     return AllocationResult(strategy, placements, unallocated, metrics)
 
 
 def compare_all(candidates: Sequence[Candidate], rooms: Sequence[Room],
                 diagonal: bool = False) -> Dict[str, AllocationResult]:
-    """Run every strategy on identical inputs (order: baselines first, CAGI last)."""
-    return {s: allocate(candidates, rooms, s, diagonal) for s in ("sequential", "round_robin", "cagi")}
+    """Run every strategy on identical inputs (order: baselines first, Graph Coloring last)."""
+    return {s: allocate(candidates, rooms, s, diagonal) for s in ("sequential", "round_robin", DEFAULT_STRATEGY)}
 
 
 if __name__ == "__main__":  # tiny demo: worked example of Table 4.1
@@ -561,7 +530,7 @@ if __name__ == "__main__":  # tiny demo: worked example of Table 4.1
              + [Candidate(f"B{i}", "P2") for i in range(1, 5)]
              + [Candidate(f"C{i}", "P3") for i in range(1, 4)])
     room = [Room("R1", rows=3, cols=4)]
-    for s in ("sequential", "round_robin", "cagi"):
+    for s in ("sequential", "round_robin", DEFAULT_STRATEGY):
         res = allocate(cands, room, s)
         grid = {(p.row, p.col): p.roll_no for p in res.placements}
         print(f"\n{STRATEGIES[s]}  ->  {res.metrics}")

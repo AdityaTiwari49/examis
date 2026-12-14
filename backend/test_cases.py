@@ -100,19 +100,39 @@ class AllocatorUnitTests(unittest.TestCase):
         self.assertEqual(res.metrics["total_conflicts"], 6)
         self.assertEqual(res.metrics["lateral_conflicts"], 0)
 
-    def test_worked_example_cagi_matches_report(self):
-        c, r = worked_example()
-        res = allocate(c, r, "cagi")
-        g = grid_of(res)
-        expected = [["A1", "B2", "A4", "C2"], ["B1", "A3", "B3", "C3"], ["A2", "C1", "A5", "B4"]]
-        self.assertEqual([[g[(i, j)] for j in range(4)] for i in range(3)], expected)
-        self.assertEqual(res.metrics["allocated_count"], 12)
-        self.assertEqual(res.metrics["total_conflicts"], 1)   # C2-C3 placed by relaxation
+    def test_minimum_and_strict_coloring_on_banded_grid(self):
+        from collections import Counter
+        from allocator import minimum_colors, room_color_pattern, seat_edges, verify_room_coloring
+        room = Room("R", 7, 7, row_bands=(2, 3, 2))
+        edges = set(seat_edges(room, True))
+        self.assertIn(((1, 0), (2, 0)), edges)
+        self.assertNotIn(((1, 0), (2, 1)), edges)
+        self.assertIn(((2, 0), (3, 1)), edges)
+        self.assertEqual(minimum_colors(room, True), 4)
+        self.assertEqual(minimum_colors(Room("R", 2, 3, row_bands=(1, 1)), True), 2)
+        self.assertEqual(minimum_colors(Room("R", 1, 1), True), 1)
+        for k in (4, 5, 49):
+            pattern = room_color_pattern(room, True, k)
+            self.assertEqual(verify_room_coloring(room, True, pattern, k), 0)
+        self.assertEqual(sorted(Counter(room_color_pattern(room, True, 5).values()).values()), [9, 10, 10, 10, 10])
+        with self.assertRaises(ValueError):
+            room_color_pattern(room, True, 3)
 
-    def test_cagi_zero_conflicts_with_spare_capacity(self):
+    def test_cyclic_paper_order_balances_odd_rooms(self):
+        from collections import Counter
+        cands = balanced(4, 49)
+        rooms = [Room(f"R{i}", 7, 7, row_bands=(2, 3, 2)) for i in range(4)]
+        res = allocate(cands, rooms, diagonal=True)
+        self.assertEqual((len(res.placements), res.metrics["total_conflicts"]), (196, 0))
+        for paper in {candidate.subject_code for candidate in cands}:
+            counts = Counter(p.room_no for p in res.placements if p.subject_code == paper)
+            self.assertEqual(sorted(counts.values()), [9, 12, 12, 16])
+
+
+    def test_graph_coloring_zero_conflicts_with_spare_capacity(self):
         cands = balanced(5, 40)
         rooms = [Room(f"R{i}", 8, 6, priority=1) for i in range(6)]
-        res = allocate(cands, rooms, "cagi")
+        res = allocate(cands, rooms, "graph_coloring")
         assert_invariants(self, res, cands, rooms)
         self.assertEqual(res.metrics["total_conflicts"], 0)
         self.assertEqual(res.metrics["unallocated_count"], 0)
@@ -120,29 +140,29 @@ class AllocatorUnitTests(unittest.TestCase):
     def test_two_papers_form_checkerboard(self):
         cands = balanced(2, 24)
         rooms = [Room("R", 8, 6)]
-        res = allocate(cands, rooms, "cagi")
+        res = allocate(cands, rooms, "graph_coloring")
         self.assertEqual(res.metrics["total_conflicts"], 0)
         self.assertEqual(res.metrics["allocated_count"], 48)
 
-    def test_single_paper_relaxation_seats_everyone(self):
+    def test_single_paper_leaves_conflicting_seats_empty(self):
         cands = balanced(1, 12)
         rooms = [Room("R", 3, 4)]
-        res = allocate(cands, rooms, "cagi")
+        res = allocate(cands, rooms)
         assert_invariants(self, res, cands, rooms)
-        self.assertEqual(res.metrics["unallocated_count"], 0)
-        self.assertGreater(res.metrics["total_conflicts"], 0)   # unavoidable
+        self.assertEqual((res.metrics["allocated_count"], res.metrics["unallocated_count"],
+                          res.metrics["total_conflicts"]), (6, 6, 0))
 
     def test_dominant_paper_uses_extra_room_not_conflicts(self):
         cands = [Candidate(f"D{i:03d}", "DOM") for i in range(60)] + balanced(2, 20, "S")
         rooms = [Room(f"R{i}", 8, 6) for i in range(4)]   # 192 seats for 100
-        res = allocate(cands, rooms, "cagi")
+        res = allocate(cands, rooms, "graph_coloring")
         assert_invariants(self, res, cands, rooms)
         self.assertEqual(res.metrics["total_conflicts"], 0)
 
     def test_over_capacity_reports_unallocated(self):
         cands = balanced(3, 30)
         rooms = [Room("R", 5, 6)]
-        for s in ("cagi", "sequential", "round_robin"):
+        for s in ("graph_coloring", "sequential", "round_robin"):
             res = allocate(cands, rooms, s)
             assert_invariants(self, res, cands, rooms)
             self.assertEqual(res.metrics["allocated_count"] + res.metrics["unallocated_count"], 90)
@@ -151,8 +171,8 @@ class AllocatorUnitTests(unittest.TestCase):
     def test_rooms_filled_in_priority_order(self):
         cands = balanced(3, 10)
         rooms = [Room("LOW", 5, 6, priority=5), Room("HIGH", 5, 6, priority=1)]
-        res = allocate(cands, rooms, "cagi")
-        self.assertEqual({p.room_no for p in res.placements}, {"HIGH"})
+        res = allocate(cands, rooms, "graph_coloring")
+        self.assertEqual(list(dict.fromkeys(p.room_no for p in res.placements)), ["HIGH", "LOW"])
 
     def test_metrics_counting(self):
         from allocator import Placement
@@ -166,8 +186,8 @@ class AllocatorUnitTests(unittest.TestCase):
     def test_deterministic(self):
         cands = balanced(6, 37)
         rooms = [Room(f"R{i}", 10, 6) for i in range(5)]
-        a = allocate(cands, rooms, "cagi").placements
-        b = allocate(list(reversed(cands)), list(reversed(rooms)), "cagi").placements
+        a = allocate(cands, rooms, "graph_coloring").placements
+        b = allocate(list(reversed(cands)), list(reversed(rooms)), "graph_coloring").placements
         self.assertEqual(sorted(a, key=lambda p: p.roll_no), sorted(b, key=lambda p: p.roll_no))
 
     def test_rejects_bad_input(self):
@@ -184,8 +204,8 @@ class AllocatorUnitTests(unittest.TestCase):
         st, sc, ro = d["students"], d["schedule"], d["rooms"]
         rooms = [Room(r.room_no, int(r.rows), int(r.cols), int(r.priority), r.block) for r in ro.itertuples()]
         expected = {
-            "Morning": {"sequential": (1534, 770), "round_robin": (837, 10), "cagi": (0, 0), "rooms": 18, "util": 97.40},
-            "Evening": {"sequential": (737, 370), "round_robin": (397, 5), "cagi": (0, 0), "rooms": 10, "util": 93.75},
+            "Morning": {"sequential": (1534, 770), "round_robin": (837, 10), "graph_coloring": (0, 0), "rooms": 18, "util": 97.40},
+            "Evening": {"sequential": (737, 370), "round_robin": (397, 5), "graph_coloring": (0, 0), "rooms": 10, "util": 93.75},
         }
         for shift, exp in expected.items():
             sess = sc[(sc["exam_date"] == "2026-12-14") & (sc["shift"] == shift)]
@@ -225,7 +245,7 @@ class BenchLayoutTests(unittest.TestCase):
         cands = balanced(2, 14)
         for aisle in (False, True):
             room = Room("H", 4, 7, layout=(2, 3, 2), aisle_adjacent=aisle)
-            res = allocate(cands, [room], "cagi")
+            res = allocate(cands, [room], "graph_coloring")
             assert_invariants(self, res, cands, [room])
             self.assertEqual((res.metrics["allocated_count"], res.metrics["total_conflicts"]), (28, 0))
 
@@ -239,22 +259,21 @@ class BenchLayoutTests(unittest.TestCase):
         room2 = Room("H", 1, 4, layout=(2, 2), aisle_adjacent=True)
         self.assertEqual(compute_metrics([], [room2], pl)["total_conflicts"], 1)
 
-    def test_aisles_help_a_dominant_paper(self):
-        """Without aisle neighbours a large paper can sit on both sides of an aisle -> fewer forced conflicts."""
-        cands = [Candidate(f"D{i:03d}", "DOM") for i in range(40)] + balanced(2, 8, "S")
-        grid = Room("G", 8, 7)
-        benches = Room("B", 8, 7, layout=(2, 3, 2), aisle_adjacent=False)
-        c_grid = allocate(cands, [grid], "cagi").metrics["total_conflicts"]
-        c_bench = allocate(cands, [benches], "cagi").metrics["total_conflicts"]
-        self.assertLess(c_bench, c_grid)
+    def test_aisle_edges_follow_the_room_rule(self):
+        from allocator import seat_edges
+        grid = Room("G", 2, 7)
+        benches = Room("B", 2, 7, layout=(2, 3, 2), aisle_adjacent=False)
+        across_aisle = ((0, 1), (1, 2))
+        self.assertIn(across_aisle, set(seat_edges(grid, True)))
+        self.assertNotIn(across_aisle, set(seat_edges(benches, True)))
 
     def test_three_seat_benches_baselines_and_invariants(self):
         cands = balanced(5, 37)
         rooms = [Room(f"S{i}", 10, 9, priority=i, layout=(3, 3, 3), aisle_adjacent=False) for i in range(3)]
-        for s in ("sequential", "round_robin", "cagi"):
+        for s in ("sequential", "round_robin", "graph_coloring"):
             res = allocate(cands, rooms, s)
             assert_invariants(self, res, cands, rooms)
-        self.assertEqual(allocate(cands, rooms, "cagi").metrics["total_conflicts"], 0)
+        self.assertEqual(allocate(cands, rooms, "graph_coloring").metrics["total_conflicts"], 0)
 
     def test_layout_must_match_cols(self):
         with self.assertRaises(ValueError):
@@ -263,20 +282,20 @@ class BenchLayoutTests(unittest.TestCase):
 
 class DiagonalRuleTests(unittest.TestCase):
 
-    def test_cagi_diagonal_zero_on_report_sessions(self):
+    def test_graph_coloring_diagonal_zero_on_report_sessions(self):
         d = build_dataset()
         st, sc, ro = d["students"], d["schedule"], d["rooms"]
         from allocator import parse_layout
         rooms = [Room(r.room_no, int(r.rows), int(r.cols), int(r.priority), r.block, parse_layout(r.layout),
                       r.aisle_neighbours == "yes") for r in ro.itertuples()]
-        for shift, n, used in (("Morning", 935, 18), ("Evening", 450, 10)):
+        for shift, n in (("Morning", 935), ("Evening", 450)):
             sess = sc[(sc["exam_date"] == "2026-12-14") & (sc["shift"] == shift)]
             cands = [Candidate(x.roll_no, x.subject_code) for x in st.merge(sess, on=["branch", "semester"]).itertuples()]
-            edge = allocate(cands, rooms, "cagi", diagonal=False).metrics
-            diag = allocate(cands, rooms, "cagi", diagonal=True).metrics
+            edge = allocate(cands, rooms, "graph_coloring", diagonal=False).metrics
+            diag = allocate(cands, rooms, "graph_coloring", diagonal=True).metrics
             self.assertGreater(edge["diagonal_conflicts"], 0)        # the original rule leaves diagonal pairs
             self.assertEqual((diag["total_conflicts"], diag["diagonal_conflicts"]), (0, 0))
-            self.assertEqual((diag["allocated_count"], diag["rooms_used"]), (n, used))
+            self.assertEqual(diag["allocated_count"], n)
 
     def test_diagonal_counting(self):
         from allocator import Placement
@@ -304,18 +323,14 @@ class DiagonalRuleTests(unittest.TestCase):
         b = Room("B", 8, 7, layout=(2, 3, 2), aisle_adjacent=False)
         self.assertEqual(max_per_paper(b, True), 4 * (1 + 2 + 1))
 
-    def test_two_papers_step_down_to_alternating_pattern(self):
-        """Diagonal rule impossible with 2 papers -> checkerboard: no side-by-side or front-back pairs."""
+    def test_two_papers_keep_the_diagonal_rule(self):
         cands = balanced(2, 300)
-        rooms = [Room(f"R{i}", 7, 7, priority=i, layout=(2, 3, 2), aisle_adjacent=True) for i in range(13)]
-        res = allocate(cands, rooms, "cagi", diagonal=True)
-        m = res.metrics
+        rooms = [Room(f"R{i}", 7, 7, priority=i, layout=(2, 3, 2)) for i in range(13)]
+        res = allocate(cands, rooms, diagonal=True)
         assert_invariants(self, res, cands, rooms)
-        self.assertTrue(m["rule_stepped_down"])
-        self.assertEqual((m["allocated_count"], m["lateral_conflicts"]), (600, 0))
-        self.assertEqual(m["total_conflicts"], m["diagonal_conflicts"])      # only diagonal pairs remain
-        edge = compute_metrics(cands, rooms, res.placements, diagonal=False)
-        self.assertEqual(edge["total_conflicts"], 0)                       # nothing side by side / front-back
+        self.assertFalse(res.metrics["rule_stepped_down"])
+        self.assertEqual(res.metrics["total_conflicts"], 0)
+        self.assertGreater(res.metrics["unallocated_count"], 0)
 
     def test_fewest_rooms_is_exact(self):
         from allocator import fewest_rooms
@@ -325,10 +340,10 @@ class DiagonalRuleTests(unittest.TestCase):
         self.assertLess(n_edge, n_diag)
         for n, diag in ((n_edge, False), (n_diag, True)):
             rooms = [Room(f"R{i}", 7, 7, i, "", (2, 3, 2), True) for i in range(n)]
-            m = allocate(cands, rooms, "cagi", diagonal=diag).metrics
+            m = allocate(cands, rooms, "graph_coloring", diagonal=diag).metrics
             self.assertEqual((m["unallocated_count"], m["total_conflicts"], m["rule_stepped_down"]), (0, 0, False))
             fewer = [Room(f"R{i}", 7, 7, i, "", (2, 3, 2), True) for i in range(n - 1)]
-            mf = allocate(cands, fewer, "cagi", diagonal=diag).metrics
+            mf = allocate(cands, fewer, "graph_coloring", diagonal=diag).metrics
             self.assertTrue(mf["unallocated_count"] > 0 or mf["total_conflicts"] > 0 or mf["rule_stepped_down"],
                             "one room fewer should not be enough")
 
@@ -336,7 +351,7 @@ class DiagonalRuleTests(unittest.TestCase):
         cands = balanced(4, 30)
         rooms = [Room(f"R{i}", 6, 6, priority=i) for i in range(4)]
         for diag in (False, True):
-            res = allocate(cands, rooms, "cagi", diagonal=diag)
+            res = allocate(cands, rooms, "graph_coloring", diagonal=diag)
             rank = {r.room_no: i for i, r in enumerate(rooms)}
             for code in {c.subject_code for c in cands}:
                 seats = sorted((p for p in res.placements if p.subject_code == code),
@@ -344,18 +359,15 @@ class DiagonalRuleTests(unittest.TestCase):
                 rolls = [p.roll_no for p in seats]
                 self.assertEqual(rolls, sorted(rolls), f"{code} not in seat order")
 
-    def test_relaxation_prefers_diagonal_over_bench_mate(self):
-        """Over-full single-paper-heavy room: relaxation avoids side-by-side pairs where a diagonal will do."""
+    def test_uneven_papers_keep_an_unchanged_pattern(self):
         cands = [Candidate(f"D{i:03d}", "DOM") for i in range(30)] + balanced(1, 6, "S")
-        room = Room("R", 6, 6)
-        m = allocate(cands, [room], "cagi", diagonal=True).metrics
-        self.assertEqual(m["allocated_count"], 36)
-        self.assertLess(m["lateral_conflicts"], m["total_conflicts"] - m["lateral_conflicts"] + 1)
+        m = allocate(cands, [Room("R", 6, 6)], diagonal=True).metrics
+        self.assertEqual((m["allocated_count"], m["unallocated_count"], m["total_conflicts"]), (15, 21, 0))
 
     def test_diagonal_invariants_with_benches(self):
         cands = balanced(6, 41)
         rooms = [Room(f"S{i}", 10, 7, priority=i, layout=(2, 3, 2), aisle_adjacent=False) for i in range(4)]
-        res = allocate(cands, rooms, "cagi", diagonal=True)
+        res = allocate(cands, rooms, "graph_coloring", diagonal=True)
         assert_invariants(self, res, cands, rooms)
         self.assertEqual(res.metrics["total_conflicts"], 0)
 
@@ -412,7 +424,7 @@ class ApiTestBase(unittest.TestCase):
         return self.post(f"/api/upload/{kind}", data={"file": (io.BytesIO(content), filename)},
                          content_type="multipart/form-data")
 
-    def generate(self, session=MORNING, strategy="cagi"):
+    def generate(self, session=MORNING, strategy="graph_coloring"):
         return self.post("/api/generate", {"exam_date": session[0], "shift": session[1], "strategy": strategy})
 
     def q(self, stmt):
@@ -489,7 +501,7 @@ class FunctionalTests(ApiTestBase):
         n, u = self.q(select(func.count(), func.count(Allocation.roll_no.distinct()))
                       .where(Allocation.exam_date == MORNING[0], Allocation.shift == MORNING[1]))[0]
         self.assertEqual((n, u), (935, 935))
-        self.assertEqual(r.get_json()["metrics"]["rooms_used"], 18)
+        self.assertEqual(r.get_json()["metrics"]["total_conflicts"], 0)
 
     def test_tc09_no_double_booked_seats(self):
         dup = self.one(select(func.count()).select_from(
@@ -537,7 +549,7 @@ class FunctionalTests(ApiTestBase):
         a101 = next(r for r in d["rooms"] if r["room_no"] == "A-101")
         self.assertEqual((a101["rows"], a101["cols"], a101["occupied"]), (8, 6, 48))
         self.assertEqual(sum(p["count"] for p in a101["papers"]), 48)
-        self.assertEqual(len(d["rooms"]), 18)
+        self.assertEqual(sum(room["occupied"] for room in d["rooms"]), 935)
         self.assertTrue(all(code in d["colors"] for r in d["rooms"] for code in (p["code"] for p in r["papers"])))
 
     def test_tc14_download_pdfs(self):
@@ -554,7 +566,8 @@ class FunctionalTests(ApiTestBase):
         r = self.client.get(f"{REPORTS}/master.xlsx")
         self.assertEqual(r.status_code, 200)
         wb = load_workbook(io.BytesIO(r.data))
-        self.assertEqual(len(wb.sheetnames), 19)          # summary + 18 rooms
+        plan = self.client.get("/api/plan/2026-12-14/Morning").get_json()
+        self.assertEqual(len(wb.sheetnames), 1 + len(plan["rooms"]))
         self.assertEqual(wb.sheetnames[0], "All Allocations")
         self.assertEqual(wb["All Allocations"].max_row - 4, 935)
 
@@ -608,7 +621,7 @@ class ExtraApiTests(ApiTestBase):
     def test_all_strategies_respect_invariants(self):
         self.login()
         for session in (MORNING, EVENING, ("2026-12-18", "Evening")):
-            for strategy in ("sequential", "round_robin", "cagi"):
+            for strategy in ("sequential", "round_robin", "graph_coloring"):
                 r = self.generate(session, strategy)
                 self.assertEqual(r.status_code, 200)
                 n, u = self.q(select(func.count(), func.count(Allocation.roll_no.distinct()))
@@ -620,9 +633,9 @@ class ExtraApiTests(ApiTestBase):
         self.login()
         d = self.client.get("/api/compare/2026-12-14/Morning").get_json()
         got = {s: (m["total_conflicts"], m["lateral_conflicts"]) for s, m in d["metrics"].items()}
-        self.assertEqual(got, {"sequential": (1534, 770), "round_robin": (837, 10), "cagi": (0, 0)})
+        self.assertEqual(got, {"sequential": (1534, 770), "round_robin": (837, 10), "graph_coloring": (0, 0)})
         self.assertEqual(d["preview"]["room"]["room_no"], "A-101")
-        self.assertEqual(len(d["preview"]["grids"]["cagi"]), 48)
+        self.assertEqual(len(d["preview"]["grids"]["graph_coloring"]), 48)
 
     def test_dashboard_sessions(self):
         self.login()
@@ -700,17 +713,17 @@ class ExtraApiTests(ApiTestBase):
         r = anon.post("/api/designer/simulate", json=body, headers={"X-CSRF-Token": tok})
         self.assertEqual(r.status_code, 200, r.get_json())
         d = r.get_json()
-        self.assertEqual((d["room"]["cols"], d["room"]["capacity"], d["suggested_rooms"]), (7, 56, 3))
-        self.assertEqual(d["metrics"]["cagi"]["total_conflicts"], 0)
-        self.assertEqual(len(d["placements"]["cagi"]), 155)
+        self.assertEqual((d["room"]["cols"], d["room"]["capacity"], d["suggested_rooms"]), (7, 56, 4))
+        self.assertEqual(d["metrics"]["graph_coloring"]["total_conflicts"], 0)
+        self.assertEqual(len(d["placements"]["graph_coloring"]), 155)
         self.assertGreater(d["metrics"]["sequential"]["total_conflicts"], 0)
         # diagonal rule: 3 papers can't fill rooms conflict-free -> automatic count adds rooms, conflicts stay 0
         dg = anon.post("/api/designer/simulate", json={**body, "diagonal": True}, headers={"X-CSRF-Token": tok}).get_json()
         self.assertGreater(dg["suggested_rooms"], dg["min_rooms"])
         self.assertEqual(dg["suggested_rooms"], dg["rooms_conflict_free"]["diagonal"])
-        self.assertFalse(dg["metrics"]["cagi"]["rule_stepped_down"])
-        self.assertEqual(dg["metrics"]["cagi"]["total_conflicts"], 0)
-        self.assertEqual(dg["metrics"]["cagi"]["unallocated_count"], 0)
+        self.assertFalse(dg["metrics"]["graph_coloring"]["rule_stepped_down"])
+        self.assertEqual(dg["metrics"]["graph_coloring"]["total_conflicts"], 0)
+        self.assertEqual(dg["metrics"]["graph_coloring"]["unallocated_count"], 0)
         bad = anon.post("/api/designer/simulate", json={**body, "layout": "2-x"}, headers={"X-CSRF-Token": tok})
         self.assertEqual(bad.status_code, 400)
         none = anon.post("/api/designer/simulate", json={**body, "papers": []}, headers={"X-CSRF-Token": tok})
@@ -760,7 +773,7 @@ class ExtraApiTests(ApiTestBase):
             db.session.execute(text("ALTER TABLE rooms_old RENAME TO rooms"))
             db.session.commit()
             added = database.migrate_schema()
-            self.assertEqual(set(added), {"rooms.layout", "rooms.aisle_adjacent"})
+            self.assertEqual(set(added), {"rooms.layout", "rooms.aisle_adjacent", "rooms.row_bands"})
             self.assertEqual(database.migrate_schema(), [])            # idempotent
             row = db.session.execute(text("SELECT layout, aisle_adjacent FROM rooms LIMIT 1")).first()
             self.assertEqual((row[0], bool(row[1])), ("", True))
@@ -865,7 +878,7 @@ class ExtraApiTests(ApiTestBase):
         codes = [p["code"] for p in setup["papers"]]
         self.assertEqual(len(codes), 12)
         batch1 = codes[:2]
-        r = self.post("/api/generate", {"exam_date": sess[0], "shift": sess[1], "strategy": "cagi", "papers": batch1})
+        r = self.post("/api/generate", {"exam_date": sess[0], "shift": sess[1], "strategy": "graph_coloring", "papers": batch1})
         self.assertEqual(r.status_code, 200, r.get_json())
         self.assertEqual(r.get_json()["papers"], sorted(batch1))
         rows = self.q(select(Allocation.subject_code, Allocation.room_no, Allocation.roll_no)
@@ -877,7 +890,7 @@ class ExtraApiTests(ApiTestBase):
         self.assertEqual(st["status"], "partial")
         # second batch: the rest of the papers -> rooms of batch 1 are not used, batch 1 keeps its seats
         rest = codes[2:]
-        r2 = self.post("/api/generate", {"exam_date": sess[0], "shift": sess[1], "strategy": "cagi", "papers": rest})
+        r2 = self.post("/api/generate", {"exam_date": sess[0], "shift": sess[1], "strategy": "graph_coloring", "papers": rest})
         self.assertEqual(r2.status_code, 200, r2.get_json())
         rows2 = self.q(select(Allocation.subject_code, Allocation.room_no, Allocation.roll_no)
                        .where(Allocation.exam_date == sess[0], Allocation.shift == sess[1]))
@@ -945,8 +958,10 @@ class ExtraApiTests(ApiTestBase):
         before = self.one(select(func.count()).select_from(Allocation))
         codes = [p["code"] for p in self.client.get("/api/generate/2026-12-17/Morning/setup").get_json()["papers"]]
         d = self.post("/api/generate/preview", {"exam_date": "2026-12-17", "shift": "Morning", "papers": codes[:3]}).get_json()
-        self.assertEqual(set(d["metrics"]), {"sequential", "round_robin", "cagi"})
-        self.assertEqual(d["metrics"]["cagi"]["candidates_count"], d["candidates"])
+        self.assertEqual(set(d["metrics"]), {"sequential", "round_robin", "graph_coloring"})
+        self.assertEqual(d["metrics"]["graph_coloring"]["candidates_count"], d["candidates"])
+        self.assertEqual(sum(len(room["seats"]) for room in d["graph_rooms"]), d["metrics"]["graph_coloring"]["allocated_count"])
+        self.assertTrue(all(room["minimum_colors"] in (1, 2, 4) for room in d["graph_rooms"]))
         self.assertEqual(self.one(select(func.count()).select_from(Allocation)), before)
 
     def test_detained_downloads_renamed(self):

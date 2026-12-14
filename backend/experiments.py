@@ -26,7 +26,7 @@ import pandas as pd
 from allocator import STRATEGIES, Candidate, Room, allocate
 from make_sample_data import build_dataset
 
-ORDER = ["sequential", "round_robin", "cagi"]
+ORDER = ["sequential", "round_robin", "graph_coloring"]
 LAYOUTS = [(8, 6), (10, 6), (12, 8)]          # the three room layouts of Table 5.2
 OUT = Path("results")
 
@@ -139,7 +139,7 @@ def plots(real: pd.DataFrame, scale: pd.DataFrame, papers: pd.DataFrame) -> None
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    colours = {"Sequential": "#8C96A8", "Column Round-Robin": "#C9962A", "Proposed CAGI": "#2D7A4E"}
+    colours = {"Sequential": "#8C96A8", "Column Round-Robin": "#C9962A", "Graph Coloring": "#2D7A4E"}
     plt.rcParams.update({"font.size": 10, "axes.spines.top": False, "axes.spines.right": False})
 
     first = real[real["date"] == real["date"].min()]

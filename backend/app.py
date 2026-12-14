@@ -32,8 +32,8 @@ import database
 import exam_documents
 import importer
 import reports
-from allocator import (STRATEGIES, Candidate, Room, _natural_key, allocate, compare_all, fewest_rooms,
-                       format_layout, parse_layout)
+from allocator import (DEFAULT_STRATEGY, STRATEGIES, Candidate, Room, _natural_key, allocate, compare_all, fewest_rooms,
+                       format_layout, minimum_colors, parse_layout, parse_row_bands, room_color_pattern, verify_room_coloring)
 from models import AdminUser, Allocation, AppMeta, DatesheetOption, RoomModel, Run, Schedule, Student, db, year_of
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -341,7 +341,11 @@ def to_room(r: RoomModel) -> Room:
         layout = parse_layout(r.layout, r.cols)
     except ValueError:          # stale layout after a manual edit — fall back to a plain grid
         layout = ()
-    return Room(r.room_no, r.rows, r.cols, r.priority, r.block, layout, bool(r.aisle_adjacent))
+    try:
+        bands = parse_row_bands(r.row_bands, r.rows)
+    except ValueError:  # A room spreadsheet may have changed the row count.
+        bands = ()
+    return Room(r.room_no, r.rows, r.cols, r.priority, r.block, layout, bool(r.aisle_adjacent), bands)
 
 
 def load_rooms() -> list:
@@ -384,7 +388,7 @@ def session_payload(exam_date: str, shift: str) -> dict:
         select(Allocation.roll_no, Allocation.subject_code, Allocation.room_no, Allocation.seat_row,
                Allocation.seat_col, Allocation.seat_label, Student.name, Student.branch, Student.semester,
                Student.section, RoomModel.block, RoomModel.rows, RoomModel.cols, RoomModel.priority, RoomModel.layout,
-               RoomModel.aisle_adjacent, func.coalesce(Schedule.subject_name, "").label("subject_name"))
+               RoomModel.aisle_adjacent, RoomModel.row_bands, func.coalesce(Schedule.subject_name, "").label("subject_name"))
         .join(Student, Student.roll_no == Allocation.roll_no)
         .join(RoomModel, RoomModel.room_no == Allocation.room_no)
         .outerjoin(Schedule, and_(Schedule.exam_date == Allocation.exam_date, Schedule.shift == Allocation.shift,
@@ -398,6 +402,7 @@ def session_payload(exam_date: str, shift: str) -> dict:
         room = rooms.setdefault(a["room_no"], {"room_no": a["room_no"], "block": a["block"], "rows": a["rows"],
                                                "cols": a["cols"], "priority": a["priority"],
                                                "layout": a["layout"] or "", "aisle_adjacent": bool(a["aisle_adjacent"]),
+                                               "row_bands": a["row_bands"] or "",
                                                "seats": {}, "ordered": []})
         room["rows"] = max(room["rows"], a["seat_row"] + 1)   # tolerate a room resized after generation
         room["cols"] = max(room["cols"], a["seat_col"] + 1)
@@ -409,6 +414,11 @@ def session_payload(exam_date: str, shift: str) -> dict:
             room["layout"] = format_layout(parse_layout(room["layout"], room["cols"]))
         except ValueError:
             room["layout"] = ""
+        try:
+            bands = parse_row_bands(room["row_bands"], room["rows"])
+        except ValueError:
+            bands = ()
+        room["row_bands"] = format_layout(bands)
     codes = set()
     for room in ordered:
         groups = defaultdict(list)
@@ -424,9 +434,14 @@ def session_payload(exam_date: str, shift: str) -> dict:
             codes.add(code)
     run = db.session.scalars(select(Run).where(Run.exam_date == exam_date, Run.shift == shift)
                              .order_by(Run.id.desc()).limit(1)).first()
+    diagonal = run.diagonal if run else database.get_settings()["diagonal_rule"]
+    for room in ordered:
+        shape = Room(room["room_no"], room["rows"], room["cols"], layout=parse_layout(room["layout"]),
+                     aisle_adjacent=room["aisle_adjacent"], row_bands=parse_row_bands(room["row_bands"], room["rows"]))
+        room["minimum_colors"] = minimum_colors(shape, diagonal)
     return {"exam_date": exam_date, "shift": shift, "rooms": ordered, "colors": reports.paper_colors(codes),
             "total_allocated": len(rows), "run": run.to_dict() if run else None,
-            "strategy_label": STRATEGIES.get(run.strategy) if run else None}
+            "strategy_label": STRATEGIES.get(run.strategy, "CAGI (legacy)" if run.strategy == "cagi" else run.strategy) if run else None}
 
 
 def payload_json(p: dict) -> dict:
@@ -485,7 +500,9 @@ def register_api(app: Flask) -> None:
     def generate():
         data = request.get_json(silent=True) or {}
         exam_date, shift = str(data.get("exam_date", "")), str(data.get("shift", ""))
-        strategy = str(data.get("strategy", "cagi"))
+        strategy = str(data.get("strategy", DEFAULT_STRATEGY))
+        if strategy == "cagi":
+            strategy = DEFAULT_STRATEGY
         if strategy not in STRATEGIES:
             return api_error("Unknown allocation strategy.")
         if not session_exists(exam_date, shift):
@@ -506,15 +523,10 @@ def register_api(app: Flask) -> None:
         save_allocation(exam_date, shift, result, excluded,
                         settings["attendance_cutoff"] if settings["attendance_rule"] else None, papers)
         m = result.metrics
-        rule = "side, front-back and diagonal" if settings["diagonal_rule"] else "side and front-back"
+        rule = "side, front-back and within-band diagonal" if settings["diagonal_rule"] else "side and front-back"
         msg = (f"{STRATEGIES[strategy]}: {m['allocated_count']:,} of {m['candidates_count']:,} candidates seated "
                f"in {m['rooms_used']} rooms, {m['utilisation_pct']:.2f}% utilisation, {m['total_conflicts']} "
                f"same-paper neighbour pair(s) ({rule}), {m['runtime_ms']:.2f} ms.")
-        if m.get("rule_stepped_down"):
-            msg += (" The diagonal rule could not be met with these papers and rooms, so CAGI kept same-paper "
-                    "students apart side by side and front-back only (alternating pattern); "
-                    f"{m['diagonal_conflicts']} diagonal pair(s) remain. Add rooms to remove them.")
-            level = "warning"
         if excluded:
             msg += (f" {excluded} student(s) not seated: attendance below "
                     f"{settings['attendance_cutoff']:g}%.")
@@ -557,7 +569,8 @@ def register_api(app: Flask) -> None:
         for code, rs in rooms_of.items():
             for r in rs:
                 room_papers[r].add(code)
-        rooms = [r.to_dict() | {"papers_here": sorted(room_papers.get(r.room_no, set()))}
+        rooms = [r.to_dict() | {"papers_here": sorted(room_papers.get(r.room_no, set())),
+                               "minimum_colors": minimum_colors(to_room(r), settings["diagonal_rule"])}
                  for r in db.session.scalars(select(RoomModel)).all()]
         rooms.sort(key=lambda r: (r["priority"], _natural_key(r["room_no"])))
         sess = next((s for s in list_sessions() if s["exam_date"] == exam_date and s["shift"] == shift), None)
@@ -581,7 +594,18 @@ def register_api(app: Flask) -> None:
         if not candidates or not rooms:
             return api_error("Choose at least one paper with eligible students and at least one free room.")
         results = compare_all(candidates, rooms, settings["diagonal_rule"])
-        return {"metrics": {s: r.metrics for s, r in results.items()}, "order": ["sequential", "round_robin", "cagi"],
+        chosen = results[DEFAULT_STRATEGY].placements
+        occupied = defaultdict(list)
+        for seat in chosen:
+            occupied[seat.room_no].append({"row": seat.row, "col": seat.col, "label": seat.label,
+                                           "roll_no": seat.roll_no, "subject_code": seat.subject_code})
+        graph_rooms = [{"room_no": room.room_no, "rows": room.rows, "cols": room.cols,
+                        "layout": format_layout(room.layout), "row_bands": format_layout(room.row_bands),
+                        "minimum_colors": minimum_colors(room, settings["diagonal_rule"]),
+                        "seats": occupied[room.room_no]}
+                       for room in rooms if room.room_no in occupied]
+        return {"metrics": {s: r.metrics for s, r in results.items()}, "order": list(results),
+                "graph_rooms": graph_rooms, "colors": reports.paper_colors({c.subject_code for c in candidates}),
                 "candidates": len(candidates), "seats": sum(r.capacity for r in rooms), "rooms": len(rooms),
                 "excluded": excluded, "skipped_rooms": sorted(busy, key=_natural_key)}
 
@@ -725,20 +749,21 @@ def register_api(app: Flask) -> None:
             times = sorted([results[s].metrics["runtime_ms"]] +
                            [allocate(candidates, rooms, s, diag).metrics["runtime_ms"] for _ in range(4)])
             results[s].metrics["runtime_ms"] = times[2]
-        room_order = list(dict.fromkeys(p.room_no for p in results["cagi"].placements))
+        room_order = list(dict.fromkeys(p.room_no for p in results[DEFAULT_STRATEGY].placements))
         sel = request.args.get("room") or (room_order[0] if room_order else None)
         by_no = {r.room_no: r for r in rooms}
         preview = None
         if sel in by_no:
             r = by_no[sel]
             preview = {"room": {"room_no": r.room_no, "rows": r.rows, "cols": r.cols, "block": r.block,
-                                "layout": format_layout(r.layout), "aisle_adjacent": r.aisle_adjacent},
+                                "layout": format_layout(r.layout), "aisle_adjacent": r.aisle_adjacent,
+                                "row_bands": format_layout(r.row_bands), "minimum_colors": minimum_colors(r, diag)},
                        "grids": {s: [{"row": p.row, "col": p.col, "label": p.label, "roll_no": p.roll_no,
                                       "subject_code": p.subject_code} for p in res.placements if p.room_no == sel]
                                  for s, res in results.items()}}
         return {"exam_date": exam_date, "shift": shift, "strategies": STRATEGIES, "settings": settings,
                 "debarred": count_debarred(exam_date, shift, settings),
-                "order": ["sequential", "round_robin", "cagi"],
+                "order": list(results),
                 "metrics": {s: res.metrics for s, res in results.items()},
                 "papers": dict(Counter(c.subject_code for c in candidates)),
                 "colors": reports.paper_colors({c.subject_code for c in candidates}),
@@ -956,7 +981,8 @@ def register_api(app: Flask) -> None:
             raise ValueError(str(exc) if "layout" in str(exc) else "Rows and columns must be whole numbers.")
         if not (1 <= rows <= DESIGN_MAX_SIDE and 1 <= cols <= DESIGN_MAX_SIDE):
             raise ValueError(f"Rows and columns must each be between 1 and {DESIGN_MAX_SIDE}.")
-        return Room(room_no, rows, cols, priority, block, layout, bool(data.get("aisle_adjacent", True)))
+        bands = parse_row_bands(data.get("row_bands"), rows)
+        return Room(room_no, rows, cols, priority, block, layout, bool(data.get("aisle_adjacent", True)), bands)
 
     @app.post("/api/designer/simulate")
     def designer_simulate():
@@ -995,17 +1021,18 @@ def register_api(app: Flask) -> None:
             n_rooms = auto_rooms
         n_rooms = max(1, min(n_rooms, DESIGN_MAX_ROOMS))
         rooms = [Room(f"Room {i + 1}", template.rows, template.cols, i + 1, "", template.layout,
-                      template.aisle_adjacent) for i in range(n_rooms)]
+                      template.aisle_adjacent, template.row_bands) for i in range(n_rooms)]
         results = compare_all(candidates, rooms, diagonal)
         return {
             "seats_total": template.capacity * n_rooms, "students": total,
             "room": {"rows": template.rows, "cols": template.cols, "layout": format_layout(template.layout),
                      "aisle_adjacent": template.aisle_adjacent, "capacity": template.capacity,
-                     "label": template.layout_label}, "diagonal": diagonal,
+                     "label": template.layout_label, "minimum_colors": minimum_colors(template, diagonal),
+                     "row_bands": format_layout(template.row_bands)}, "diagonal": diagonal,
             "rooms": [r.room_no for r in rooms], "suggested_rooms": auto_rooms, "min_rooms": min_rooms,
             "rooms_conflict_free": {"edge": rooms_edge, "diagonal": rooms_diag},
-            "papers_needed": 4 if diagonal else 2,
-            "order": ["sequential", "round_robin", "cagi"], "strategies": STRATEGIES,
+            "papers_needed": minimum_colors(template, diagonal),
+            "order": list(results), "strategies": STRATEGIES,
             "metrics": {s: r.metrics for s, r in results.items()},
             "colors": reports.paper_colors({c for c, _ in papers}),
             "placements": {s: [{"room": p.room_no, "row": p.row, "col": p.col, "label": p.label,
@@ -1013,6 +1040,30 @@ def register_api(app: Flask) -> None:
                            for s, r in results.items()},
             "unallocated": {s: len(r.unallocated) for s, r in results.items()},
         }
+
+    @app.post("/api/designer/color-pattern")
+    @login_required
+    def designer_color_pattern():
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict) or not isinstance(data.get("room_no"), str):
+            return api_error("Choose a room.")
+        stored = db.session.get(RoomModel, data["room_no"])
+        if stored is None:
+            abort(404)
+        room = to_room(stored)
+        diagonal = database.get_settings()["diagonal_rule"]
+        target = data.get("colors")
+        if target is not None and type(target) is not int:
+            return api_error("Enter a whole number of colors.")
+        try:
+            pattern = room_color_pattern(room, diagonal, target)
+        except ValueError as error:
+            return api_error(str(error))
+        seats = [{"row": row, "col": col, "subject_code": f"Color {color + 1}", "roll_no": ""}
+                 for (row, col), color in pattern.items()]
+        return {"minimum_colors": minimum_colors(room, diagonal), "colors_used": len(set(pattern.values())),
+                "conflicts": verify_room_coloring(room, diagonal, pattern), "seats": seats,
+                "colors": reports.paper_colors({seat["subject_code"] for seat in seats})}
 
     @app.post("/api/designer/save-room")
     @login_required
@@ -1029,7 +1080,9 @@ def register_api(app: Flask) -> None:
         database.upsert(RoomModel.__table__, [{
             "room_no": room.room_no, "block": room.block, "n_rows": room.rows, "n_cols": room.cols,
             "priority": room.priority, "layout": format_layout(room.layout), "aisle_adjacent": room.aisle_adjacent,
-        }], ["room_no"], ["block", "n_rows", "n_cols", "priority", "layout", "aisle_adjacent"])
+            "row_bands": format_layout(room.row_bands),
+        }], ["room_no"], ["block", "n_rows", "n_cols", "priority", "layout", "aisle_adjacent", "row_bands"] if "row_bands" in data else
+            ["block", "n_rows", "n_cols", "priority", "layout", "aisle_adjacent"])
         database.mark_data_changed()
         db.session.commit()
         return {"message": f"Room {room_no} {'updated' if existed else 'saved'}: {room.rows} rows, "
@@ -1074,7 +1127,7 @@ def register_api(app: Flask) -> None:
         layout = format_layout(template.layout)
         db.session.add_all(RoomModel(room_no=number, block=block.strip().upper(), priority=priority,
                                     rows=template.rows, cols=template.cols, layout=layout,
-                                    aisle_adjacent=template.aisle_adjacent) for number in numbers)
+                                    aisle_adjacent=template.aisle_adjacent, row_bands=format_layout(template.row_bands)) for number in numbers)
         try:
             db.session.flush()
         except IntegrityError:
@@ -1088,8 +1141,9 @@ def register_api(app: Flask) -> None:
     @app.post("/api/designer/apply-layout")
     @login_required
     def designer_apply_layout():
+        data = request.get_json(silent=True)
         try:
-            numbers, template = room_layout_request(request.get_json(silent=True))
+            numbers, template = room_layout_request(data)
         except ValueError as exc:
             return api_error(str(exc))
 
@@ -1100,11 +1154,12 @@ def register_api(app: Flask) -> None:
         if missing:
             return api_error(f"Rooms no longer in the room list: {', '.join(sorted(missing))}.", 409)
 
-        shape = (template.rows, template.cols, format_layout(template.layout), template.aisle_adjacent)
         changed = 0
         for room in rooms:
-            if (room.rows, room.cols, room.layout, room.aisle_adjacent) != shape:
-                room.rows, room.cols, room.layout, room.aisle_adjacent = shape
+            bands = format_layout(template.row_bands) if "row_bands" in data else room.row_bands
+            shape = (template.rows, template.cols, format_layout(template.layout), template.aisle_adjacent, bands)
+            if (room.rows, room.cols, room.layout, room.aisle_adjacent, room.row_bands) != shape:
+                room.rows, room.cols, room.layout, room.aisle_adjacent, room.row_bands = shape
                 changed += 1
         if changed:
             database.mark_data_changed()

@@ -100,6 +100,7 @@ class RoomModel(db.Model):
     layout: Mapped[str] = mapped_column(db.String(64), nullable=False, default="", server_default="")
     # Are students across an aisle treated as neighbours?
     aisle_adjacent: Mapped[bool] = mapped_column(db.Boolean, nullable=False, default=True, server_default=db.true())
+    row_bands: Mapped[str] = mapped_column(db.String(80), nullable=False, default="", server_default="")
 
     __table_args__ = (
         CheckConstraint("n_rows > 0 AND n_cols > 0", name="ck_rooms_positive"),
@@ -108,7 +109,7 @@ class RoomModel(db.Model):
     def to_dict(self):
         return {"room_no": self.room_no, "block": self.block, "rows": self.rows, "cols": self.cols,
                 "priority": self.priority, "seats": self.rows * self.cols, "layout": self.layout or "",
-                "aisle_adjacent": bool(self.aisle_adjacent)}
+                "aisle_adjacent": bool(self.aisle_adjacent), "row_bands": self.row_bands or ""}
 
 
 class Allocation(db.Model):
